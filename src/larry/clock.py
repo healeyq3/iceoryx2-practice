@@ -1,7 +1,7 @@
 """Clocks, periodic ticking, and shutdown.
 
 Decision logic never reads a clock (docs/about-larry.md, R-N-03). Runners get a
-`Clock` injected and pass the tick time `t` into the logic.
+`AbstractClock` injected and pass the tick time `t` into the logic.
 
 - `MonotonicClock`: real time (CLOCK_MONOTONIC), for normal runs.
 - `ManualClock`: time moves only when told to. Tests and, later, sim/replay.
@@ -9,13 +9,16 @@ Decision logic never reads a clock (docs/about-larry.md, R-N-03). Runners get a
 - `Periodic`: fixed-rate tick schedule with explicit overrun accounting.
 """
 
+import abc
 import os
 import select
 import signal
 import time
 from dataclasses import dataclass, field
 from types import FrameType
-from typing import Protocol
+from typing import final, override
+
+from larry.abstract import Module
 
 # Explicit type alias (PEP 695). An alias is only a name: the type checker treats
 # Time and int as the same type. Integer nanoseconds so tick times compare
@@ -29,16 +32,20 @@ type Duration = int
 NS_PER_S = 1_000_000_000
 
 
-class Clock(Protocol):
+class AbstractClock(Module, abc.ABC):
     """A source of time. The epoch is arbitrary and fixed per instance."""
 
+    __slots__ = ()
+
+    @abc.abstractmethod
     def now(self) -> Time: ...
 
+    @abc.abstractmethod
     def sleep_until(self, t: Time) -> None:
         """Return at or after time `t`. Return at once if `t` is not in the future."""
-        ...
 
 
+@final
 class Shutdown:
     """Turns SIGINT/SIGTERM into a flag plus a wakeup for anyone sleeping.
 
@@ -50,6 +57,8 @@ class Shutdown:
     Create nodes with `iox2.SignalHandlingMode.Disabled` so iceoryx2 does not
     also consume the signal (its flag is read-and-clear: one owner only).
     """
+
+    __slots__ = ("_r", "_w", "_requested")
 
     def __init__(self) -> None:
         self._r, self._w = os.pipe()
@@ -86,7 +95,8 @@ class Shutdown:
         self.request()
 
 
-class MonotonicClock:
+@final
+class MonotonicClock(AbstractClock):
     """Real time from CLOCK_MONOTONIC (unaffected by wall-clock jumps).
 
     Python has no portable absolute-deadline sleep, so `sleep_until` sleeps for
@@ -94,14 +104,18 @@ class MonotonicClock:
     do not accumulate across ticks.
     """
 
+    __slots__ = ("_shutdown",)
+
     def __init__(self, shutdown: Shutdown | None = None) -> None:
         # Optional: lets a sleep end early on Ctrl+C. The clock never inspects
         # the signal itself; the runner decides what shutdown means.
         self._shutdown = shutdown
 
+    @override
     def now(self) -> Time:
         return time.monotonic_ns()
 
+    @override
     def sleep_until(self, t: Time) -> None:
         remaining_s = (t - self.now()) / NS_PER_S
         if remaining_s <= 0:
@@ -112,15 +126,18 @@ class MonotonicClock:
             time.sleep(remaining_s)
 
 
-@dataclass
-class ManualClock:
+@final
+@dataclass(slots=True)
+class ManualClock(AbstractClock):
     """Time moves only when told to. `sleep_until(t)` jumps to `t` instantly."""
 
     t: Time = 0
 
+    @override
     def now(self) -> Time:
         return self.t
 
+    @override
     def sleep_until(self, t: Time) -> None:
         if t > self.t:
             self.t = t
@@ -129,7 +146,8 @@ class ManualClock:
         self.t += dt
 
 
-@dataclass
+@final
+@dataclass(slots=True)
 class Periodic:
     """Fixed-rate schedule: tick k is due at `start + k * period`.
 
@@ -143,7 +161,7 @@ class Periodic:
     The returned tick time is always the *scheduled* time, never "now".
     """
 
-    clock: Clock
+    clock: AbstractClock
     period: Duration
     start: Time = field(default=-1)
     k: int = 0

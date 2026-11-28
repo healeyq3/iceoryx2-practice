@@ -18,7 +18,7 @@ from pathlib import Path
 
 from larry.clock import NS_PER_S, ManualClock, MonotonicClock, Shutdown
 from larry.config import ConfigError, Resolved, load, load_artifact
-from larry.ports import Transport
+from larry.ports import AbstractTransport
 from larry.runtime import TickRecord, run_lockstep, run_node
 
 DEFAULT_CONFIG = Path("configs/larry.toml")
@@ -31,7 +31,7 @@ def print_record(r: TickRecord, t0: int = 0) -> None:
         print(f"k={r.k:3d}  t={(r.t - t0) / NS_PER_S:6.2f}s  {r.node:18s} {shown}")
 
 
-def lockstep_transports(kind: str) -> Callable[[str], Transport]:
+def lockstep_transports(kind: str) -> Callable[[str], AbstractTransport]:
     """One process: every node's transport must reach the others."""
     if kind == "memory":
         from larry.transports.memory import Bus
@@ -48,7 +48,7 @@ def lockstep_transports(kind: str) -> Callable[[str], Transport]:
     return lambda name: IoxTransport(name, iox2.ServiceType.Local)
 
 
-def process_transport(kind: str, node_name: str) -> Transport:
+def process_transport(kind: str, node_name: str) -> AbstractTransport:
     """One node per process: real IPC."""
     if kind == "zmq":
         from larry.transports.zeromq import DEFAULT_DIR, Network

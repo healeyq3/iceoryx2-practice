@@ -18,7 +18,7 @@ from pathlib import Path
 from larry.config import load
 from larry.clock import NS_PER_S, ManualClock
 from larry.messages import Distance, DistanceEvent
-from larry.ports import EventIn, EventOut, StreamIn, StreamOut, Transport, input_ports
+from larry.ports import AbstractTransport, EventIn, EventOut, StreamIn, StreamOut, input_ports
 from larry.runtime import TickRecord, TickSync, run_lockstep, run_node
 from larry.transports.iox import IoxTransport
 from larry.transports.memory import Bus
@@ -103,8 +103,8 @@ class ProbeIn:
 @pytest.mark.parametrize("kind", TRANSPORTS)
 def test_stream_depth_drops_oldest_and_events_collapse(kind: str) -> None:
     make = TRANSPORTS[kind]()
-    rx: Transport = make("rx")
-    tx: Transport = make("tx")
+    rx: AbstractTransport = make("rx")
+    tx: AbstractTransport = make("tx")
     ports = input_ports(ProbeIn)
     reader = rx.stream_reader(ports["msgs"])  # pyright: ignore[reportArgumentType]
     events = rx.event_reader(ports["events"])  # pyright: ignore[reportArgumentType]

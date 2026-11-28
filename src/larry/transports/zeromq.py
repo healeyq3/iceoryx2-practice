@@ -31,12 +31,22 @@ import socket as socketlib
 import struct
 import tempfile
 import weakref
-from typing import Any
+from typing import Any, final, override
 
 import zmq
 
 from larry.message import Message
-from larry.ports import EventIn, EventOut, StreamIn, StreamOut
+from larry.ports import (
+    AbstractEventReader,
+    AbstractEventWriter,
+    AbstractStreamReader,
+    AbstractStreamWriter,
+    AbstractTransport,
+    EventIn,
+    EventOut,
+    StreamIn,
+    StreamOut,
+)
 
 _DATA, _END = b"D", b"E"
 _I64 = struct.Struct("<q")
@@ -44,9 +54,12 @@ _EVENT_TYPE = b"event"
 DEFAULT_DIR = "/tmp/larry-zmq"
 
 
+@final
 class Network:
     """The ZMQ sockets of one process. Share one Network between all transports
     in a process (like transports.memory.Bus)."""
+
+    __slots__ = ('dir', 'lockstep', 'timeout_ms', 'ctx', '_sockets', '_bound_paths', '_writers', '_readers', '__weakref__')  # pyright: ignore[reportUninitializedInstanceVariable]  # __weakref__ is filled by Python; needed for weakref.finalize
 
     def __init__(self, endpoint_dir: str | None = None, *, lockstep: bool = False, timeout_s: float = 5.0) -> None:
         self.dir = endpoint_dir if endpoint_dir is not None else tempfile.mkdtemp(prefix="larry-zmq-")
@@ -125,7 +138,10 @@ def _unix_socket_is_live(path: str) -> bool:
         probe.close()
 
 
+@final
 class _Writer:
+    __slots__ = ('endpoint', '_type_name', '_sock', 'seq', '_subscribers')
+
     def __init__(self, net: Network, endpoint: str, type_name: bytes) -> None:
         self.endpoint = endpoint
         self._type_name = type_name
@@ -152,7 +168,10 @@ class _Writer:
                 self._subscribers += 1
 
 
+@final
 class _Reader:
+    __slots__ = ('_net', 'endpoint', '_type_name', '_size', '_sock', '_pending', '_ended', '_takes')
+
     def __init__(self, net: Network, endpoint: str, type_name: bytes, size: int | None) -> None:
         self._net = net
         self.endpoint = endpoint
@@ -200,43 +219,62 @@ class _Reader:
         return ready
 
 
-class _StreamReader[T: Message]:
+@final
+class _StreamReader[T: Message](AbstractStreamReader[T]):
+    __slots__ = ('_reader', '_type', '_depth')
+
     def __init__(self, reader: _Reader, payload_type: type[T], depth: int) -> None:
         self._reader = reader
         self._type = payload_type
         self._depth = depth
 
+    @override
     def take(self) -> tuple[T, ...]:
         msgs = [self._type.from_buffer_copy(p) for p in self._reader.collect()]
         return tuple(msgs[-self._depth :])  # beyond depth, the oldest are dropped
 
 
-class _StreamWriter[T: Message]:
+@final
+class _StreamWriter[T: Message](AbstractStreamWriter[T]):
+    __slots__ = ('_writer',)
+
     def __init__(self, writer: _Writer) -> None:
         self._writer = writer
 
+    @override
     def write(self, msg: T) -> None:
         self._writer.send(bytes(msg))  # pyright: ignore[reportArgumentType]  # ctypes buffer protocol
 
 
-class _EventReader:
+@final
+class _EventReader(AbstractEventReader):
+    __slots__ = ('_reader',)
+
     def __init__(self, reader: _Reader) -> None:
         self._reader = reader
 
+    @override
     def take(self) -> tuple[int, ...]:
         return tuple(sorted({_I64.unpack(p)[0] for p in self._reader.collect()}))
 
 
-class _EventWriter:
+@final
+class _EventWriter(AbstractEventWriter):
+    __slots__ = ('_writer',)
+
     def __init__(self, writer: _Writer) -> None:
         self._writer = writer
 
+    @override
     def write(self, event_id: int) -> None:
         self._writer.send(_I64.pack(event_id))
 
 
-class ZmqTransport:
+@final
+class ZmqTransport(AbstractTransport):
     """One node's sockets. Implements larry.runtime.TickSync."""
+
+    __slots__ = ('_net', 'node_name', '_writers')
 
     def __init__(self, net: Network, node_name: str) -> None:
         self._net = net
@@ -253,17 +291,21 @@ class ZmqTransport:
         self._writers.append(w)
         return w
 
+    @override
     def stream_reader[T: Message](self, port: StreamIn[T]) -> _StreamReader[T]:
         name, size = _type_info(port.type)
         return _StreamReader(self._reader(self._net.endpoint(port.service, "stream"), name, size), port.type, port.depth)
 
+    @override
     def stream_writer[T: Message](self, port: StreamOut[T]) -> _StreamWriter[T]:
         name, _ = _type_info(port.type)
         return _StreamWriter(self._writer(self._net.endpoint(port.service, "stream"), name))
 
+    @override
     def event_reader(self, port: EventIn[Any]) -> _EventReader:
         return _EventReader(self._reader(self._net.endpoint(port.service, "event"), _EVENT_TYPE, None))
 
+    @override
     def event_writer(self, port: EventOut[Any]) -> _EventWriter:
         return _EventWriter(self._writer(self._net.endpoint(port.service, "event"), _EVENT_TYPE))
 

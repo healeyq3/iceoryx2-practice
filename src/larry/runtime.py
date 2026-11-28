@@ -15,8 +15,8 @@ from dataclasses import dataclass, fields
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from larry.clock import Clock, Duration, Periodic, Shutdown, Time
-from larry.ports import EventIn, EventOut, StreamIn, StreamOut, Transport
+from larry.clock import AbstractClock, Duration, Periodic, Shutdown, Time
+from larry.ports import AbstractTransport, EventIn, EventOut, StreamIn, StreamOut
 
 if TYPE_CHECKING:
     from larry.graph import Instance
@@ -26,6 +26,10 @@ if TYPE_CHECKING:
 class TickSync(Protocol):
     """Optional transport capability, for transports that deliver asynchronously
     (e.g. ZMQ). In-memory and iceoryx2 deliver synchronously and do not need it.
+
+    The one Protocol in larry, on purpose: the runtime *detects* this capability
+    (`isinstance(transport, TickSync)`) rather than requiring it. Everything a
+    class must implement is an abstract base class (larry.abstract).
 
     - `ready()`: block until all connections are up (no late-joiner loss).
     - `end_tick()`: mark "this node's outputs for the current tick are complete".
@@ -55,7 +59,7 @@ class Wired:
     Event ids cross the transport as ints and become the port's IntEnum here.
     """
 
-    def __init__(self, instance: "Instance", transport: Transport) -> None:
+    def __init__(self, instance: "Instance", transport: AbstractTransport) -> None:
         self.node = instance.node
         self._sync = transport if isinstance(transport, TickSync) else None
         self._readers: dict[str, Callable[[], tuple[Any, ...]]] = {}
@@ -99,8 +103,8 @@ def _int_events(write: Callable[[int], None]) -> Callable[[IntEnum], None]:
 
 def run_node(
     instance: "Instance",
-    transport: Transport,
-    clock: Clock,
+    transport: AbstractTransport,
+    clock: AbstractClock,
     period: Duration,
     shutdown: Shutdown | None = None,
     *,
@@ -126,8 +130,8 @@ def run_node(
 
 
 def run_lockstep(
-    instances: Iterable[tuple["Instance", Transport]],
-    clock: Clock,
+    instances: Iterable[tuple["Instance", AbstractTransport]],
+    clock: AbstractClock,
     period: Duration,
     ticks: int,
     *,

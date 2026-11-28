@@ -25,11 +25,13 @@ Semantics (every transport must provide exactly these):
 Request-response and shared state (blackboard) come later, when a node needs them.
 """
 
+import abc
 import dataclasses
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Annotated, Any, Protocol, get_args, get_origin, get_type_hints
+from typing import Annotated, Any, get_args, get_origin, get_type_hints
 
+from larry.abstract import Module
 from larry.message import Message
 
 MAX_DEPTH = 64  # upper bound on StreamIn.depth (transports size buffers with it)
@@ -77,33 +79,56 @@ _OUT_PORTS = (StreamOut, EventOut)
 # --- transport-side interfaces ------------------------------------------------
 
 
-class StreamReader[T: Message](Protocol):
+# Abstract/final pattern (larry.abstract): each transport provides @final
+# implementations of these. Only the abstract methods are overridden.
+
+
+class AbstractStreamReader[T: Message](Module, abc.ABC):
+    __slots__ = ()
+
+    @abc.abstractmethod
     def take(self) -> tuple[T, ...]:
         """All messages since the last take (oldest first), as owned copies."""
-        ...
 
 
-class StreamWriter[T: Message](Protocol):
+class AbstractStreamWriter[T: Message](Module, abc.ABC):
+    __slots__ = ()
+
+    @abc.abstractmethod
     def write(self, msg: T) -> None: ...
 
 
-class EventReader(Protocol):
+class AbstractEventReader(Module, abc.ABC):
+    __slots__ = ()
+
+    @abc.abstractmethod
     def take(self) -> tuple[int, ...]:
         """Distinct event ids signalled since the last take, sorted."""
-        ...
 
 
-class EventWriter(Protocol):
+class AbstractEventWriter(Module, abc.ABC):
+    __slots__ = ()
+
+    @abc.abstractmethod
     def write(self, event_id: int) -> None: ...
 
 
-class Transport(Protocol):
+class AbstractTransport(Module, abc.ABC):
     """One node's connection to the messaging system."""
 
-    def stream_reader[T: Message](self, port: StreamIn[T]) -> StreamReader[T]: ...
-    def stream_writer[T: Message](self, port: StreamOut[T]) -> StreamWriter[T]: ...
-    def event_reader(self, port: EventIn[Any]) -> EventReader: ...
-    def event_writer(self, port: EventOut[Any]) -> EventWriter: ...
+    __slots__ = ()
+
+    @abc.abstractmethod
+    def stream_reader[T: Message](self, port: StreamIn[T]) -> AbstractStreamReader[T]: ...
+
+    @abc.abstractmethod
+    def stream_writer[T: Message](self, port: StreamOut[T]) -> AbstractStreamWriter[T]: ...
+
+    @abc.abstractmethod
+    def event_reader(self, port: EventIn[Any]) -> AbstractEventReader: ...
+
+    @abc.abstractmethod
+    def event_writer(self, port: EventOut[Any]) -> AbstractEventWriter: ...
 
 
 # --- reading port declarations off a dataclass -----------------------------------

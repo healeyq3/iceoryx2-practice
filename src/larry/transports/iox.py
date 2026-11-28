@@ -14,19 +14,34 @@ Runners keep writers alive for the node's lifetime, so this only matters at
 shutdown, and for lockstep: a node must not exit before its last outputs are read.
 """
 
-from typing import Any
+from typing import Any, final, override
 
 import iceoryx2 as iox2
 
 from larry.message import Message
-from larry.ports import MAX_DEPTH, EventIn, EventOut, StreamIn, StreamOut
+from larry.ports import (
+    MAX_DEPTH,
+    AbstractEventReader,
+    AbstractEventWriter,
+    AbstractStreamReader,
+    AbstractStreamWriter,
+    AbstractTransport,
+    EventIn,
+    EventOut,
+    StreamIn,
+    StreamOut,
+)
 
 
-class _StreamReader[T: Message]:
+@final
+class _StreamReader[T: Message](AbstractStreamReader[T]):
+    __slots__ = ('_subscriber', '_type')
+
     def __init__(self, subscriber: iox2.Subscriber, payload_type: type[T]) -> None:
         self._subscriber = subscriber
         self._type = payload_type
 
+    @override
     def take(self) -> tuple[T, ...]:
         out: list[T] = []
         while (sample := self._subscriber.receive()) is not None:
@@ -35,32 +50,47 @@ class _StreamReader[T: Message]:
         return tuple(out)
 
 
-class _StreamWriter[T: Message]:
+@final
+class _StreamWriter[T: Message](AbstractStreamWriter[T]):
+    __slots__ = ('_publisher',)
+
     def __init__(self, publisher: iox2.Publisher) -> None:
         self._publisher = publisher
 
+    @override
     def write(self, msg: T) -> None:
         self._publisher.send_copy(msg)
 
 
-class _EventReader:
+@final
+class _EventReader(AbstractEventReader):
+    __slots__ = ('_listener',)
+
     def __init__(self, listener: iox2.Listener) -> None:
         self._listener = listener
 
+    @override
     def take(self) -> tuple[int, ...]:
         return tuple(sorted({a.id.as_value for a in self._listener.try_wait()}))
 
 
-class _EventWriter:
+@final
+class _EventWriter(AbstractEventWriter):
+    __slots__ = ('_notifier',)
+
     def __init__(self, notifier: iox2.Notifier) -> None:
         self._notifier = notifier
 
+    @override
     def write(self, event_id: int) -> None:
         self._notifier.notify_with_custom_event_id(iox2.EventId.new(event_id))
 
 
-class IoxTransport:
+@final
+class IoxTransport(AbstractTransport):
     """One iceoryx2 node. Use ServiceType.Local for in-process tests."""
+
+    __slots__ = ('node_name', '_node')
 
     def __init__(self, node_name: str, service_type: iox2.ServiceType = iox2.ServiceType.Ipc) -> None:
         self.node_name = node_name
@@ -105,16 +135,20 @@ class IoxTransport:
     def _event(self, service: str) -> iox2.PortFactoryEvent:
         return self._node.service_builder(iox2.ServiceName.new(service)).event().open_or_create()
 
+    @override
     def stream_reader[T: Message](self, port: StreamIn[T]) -> _StreamReader[T]:
         factory = self._pubsub(port.service, port.type, port.depth)
         subscriber = factory.subscriber_builder().buffer_size(port.depth).create()
         return _StreamReader(subscriber, port.type)
 
+    @override
     def stream_writer[T: Message](self, port: StreamOut[T]) -> _StreamWriter[T]:
         return _StreamWriter(self._pubsub(port.service, port.type).publisher_builder().create())
 
+    @override
     def event_reader(self, port: EventIn[Any]) -> _EventReader:
         return _EventReader(self._event(port.service).listener_builder().create())
 
+    @override
     def event_writer(self, port: EventOut[Any]) -> _EventWriter:
         return _EventWriter(self._event(port.service).notifier_builder().create())
