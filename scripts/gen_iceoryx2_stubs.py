@@ -78,8 +78,11 @@ RETURNS: dict[str, str] = {
     "Listener.blocking_wait": "list[EventActivation]",
 }
 
-# Property types by attribute name (any class).
+# Property types: "Class.attr" (checked first) or bare attribute name (any class).
 PROPERTIES: dict[str, str] = {
+    "EventActivation.id": "EventId",
+    "EventActivation.count": "int",
+    "EventId.as_value": "int",
     "is_connected": "bool",
     "has_response": "bool",
     "has_requests": "bool",
@@ -252,7 +255,7 @@ def emit_class(
         elif isinstance(val, classmethod) or kind == "classmethod_descriptor":
             body += ["    @classmethod", f"    def {attr}(cls, *args: Any, **kwargs: Any) -> {name}: ..."]
         elif kind in ("getset_descriptor", "member_descriptor") or isinstance(val, property):
-            body += ["    @property", f"    def {attr}(self) -> {PROPERTIES.get(attr, 'Any')}: ..."]
+            body += ["    @property", f"    def {attr}(self) -> {PROPERTIES.get(qual, PROPERTIES.get(attr, 'Any'))}: ..."]
         elif callable(val):
             ret = native_return(name, attr, static=False)
             body.append(f"    def {attr}({params(val, first='self')}) -> {ret}: ...")

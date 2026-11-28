@@ -1,84 +1,62 @@
-"""Ultrasonic sensor, clock-driven (step 1).
+"""Ultrasonic sensor node (tutorial: publish-subscribe + event-driven pages).
 
-Compare with larry.tutorial.ultrasonic_sensor:
-- `node.wait(dt)` did two jobs (pacing + shutdown). Here a `Clock` + `Periodic`
-  do pacing, and `Shutdown` does shutdown.
-- Fixed-rate schedule: tick k at start + k*period, so no drift.
-- The measurement takes the tick time `t` as input and never reads a clock.
+Publishes Distance every tick on "distance_to_obstacle", and signals
+OBSTACLE_TOO_CLOSE on the event service of the same name when below threshold.
 
-Run: uv run python -m larry.nodes.ultrasonic_sensor
+The measurement is a scripted stand-in until the sim world exists (step 4):
+an obstacle approaching at 2 m/s from 20 m, plus seeded noise. It is a pure
+function of (time since start, seed), so runs reproduce exactly.
 """
 
 import random
-from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Annotated
 
-import iceoryx2 as iox2
+from larry.clock import NS_PER_S, Time
+from larry.messages import OBSTACLE_TOO_CLOSE, Distance
+from larry.ports import EventOut, StreamOut
 
-from larry.clock import NS_PER_S, Clock, Duration, MonotonicClock, Periodic, Shutdown, Time
-from larry.messages import Distance
-
-SERVICE_NAME = "distance_to_obstacle"
-PERIOD: Duration = NS_PER_S // 10  # 10 Hz (R-N-01)
-
-
-def measure(t: Time, rng: random.Random) -> Distance:
-    """Stand-in for the sensor pipeline. Replaced by the sim world in step 4."""
-    del t  # unused for now; the sim will use it
-    return Distance(distance_in_meters=rng.uniform(1.5, 100.0), some_other_property=42.0)
+SERVICE = "distance_to_obstacle"
+THRESHOLD_M = 5.0
+START_M = 20.0
+APPROACH_M_PER_S = 2.0
+FLOOR_M = 0.3
+NOISE_M = 0.05
 
 
-def run(
-    clock: Clock,
-    shutdown: Shutdown,
-    *,
-    service_type: iox2.ServiceType = iox2.ServiceType.Ipc,
-    period: Duration = PERIOD,
-    max_ticks: int | None = None,
-    seed: int = 0,
-    on_tick: Callable[[Time, Distance], None] | None = None,
-) -> Periodic:
-    """Publish one Distance per tick until shutdown (or `max_ticks`). Returns the schedule."""
-    node = (
-        iox2.NodeBuilder.new()
-        .name(iox2.NodeName.new("UltraSonicSensor"))
-        .signal_handling_mode(iox2.SignalHandlingMode.Disabled)  # Shutdown owns signals
-        .create(service_type)
-    )
-    service = (
-        node.service_builder(iox2.ServiceName.new(SERVICE_NAME))
-        .publish_subscribe(Distance)
-        .open_or_create()
-    )
-    publisher = service.publisher_builder().create()
-
-    rng = random.Random(seed)  # seeded: R-N-05 (replay) needs reproducible runs
-    schedule = Periodic(clock, period)
-    t = schedule.deadline
-    ticks = 0
-    while not shutdown.requested and (max_ticks is None or ticks < max_ticks):
-        distance = measure(t, rng)
-        publisher.send_copy(distance)
-        if on_tick is not None:
-            on_tick(t, distance)
-        ticks += 1
-        t = schedule.wait_next()
-    return schedule
+@dataclass(frozen=True)
+class Inputs:
+    pass  # a sensor driver reads hardware, not the bus
 
 
-def main() -> None:
-    shutdown = Shutdown().install()
-    clock = MonotonicClock(shutdown)
-    start = clock.now()
-    ran = 0
-
-    def report(t: Time, distance: Distance) -> None:
-        nonlocal ran
-        ran += 1
-        print(f"t={(t - start) / NS_PER_S:7.3f}s  {distance}")
-
-    schedule = run(clock, shutdown, on_tick=report)
-    print(f"exit: {ran} ticks ran, {schedule.late} late, {schedule.missed} missed")
+@dataclass(frozen=True)
+class Outputs:
+    distance: Annotated[tuple[Distance, ...], StreamOut(SERVICE, Distance)] = ()
+    too_close: Annotated[tuple[int, ...], EventOut(SERVICE)] = ()
 
 
-if __name__ == "__main__":
-    main()
+type State = Time | None  # time of the first tick; None before it
+
+
+def measure(elapsed: Time, seed: int) -> float:
+    rng = random.Random(seed * 1_000_003 + elapsed)  # deterministic per (seed, time)
+    true_m = max(FLOOR_M, START_M - APPROACH_M_PER_S * elapsed / NS_PER_S)
+    return true_m + rng.gauss(0.0, NOISE_M)
+
+
+@dataclass(frozen=True)
+class UltrasonicSensor:
+    seed: int = 0
+    name: str = "ultrasonic_sensor"
+    inputs: type[Inputs] = field(default=Inputs, init=False, repr=False)
+    outputs: type[Outputs] = field(default=Outputs, init=False, repr=False)
+
+    def init(self) -> State:
+        return None
+
+    def step(self, state: State, inputs: Inputs, t: Time) -> tuple[State, Outputs]:
+        del inputs
+        start = t if state is None else state
+        d = measure(t - start, self.seed)
+        too_close = (OBSTACLE_TOO_CLOSE,) if d < THRESHOLD_M else ()
+        return start, Outputs(distance=(Distance(distance_in_meters=d, some_other_property=42.0),), too_close=too_close)

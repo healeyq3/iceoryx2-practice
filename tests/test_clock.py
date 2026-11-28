@@ -1,11 +1,7 @@
 import threading
 import time
 
-import iceoryx2 as iox2
-
-from larry.clock import NS_PER_S, ManualClock, MonotonicClock, Periodic, Shutdown, Time
-from larry.messages import Distance
-from larry.nodes import ultrasonic_sensor
+from larry.clock import NS_PER_S, ManualClock, MonotonicClock, Periodic, Shutdown
 
 MS = 1_000_000
 
@@ -29,54 +25,6 @@ def test_periodic_overrun_runs_late_tick_and_skips_whole_periods() -> None:
     assert schedule.wait_next() == 300 * MS
     assert (schedule.k, schedule.late, schedule.missed) == (3, 1, 1)
     assert clock.now() == 350 * MS  # running late: the clock did not move
-
-
-def test_sensor_runs_100_ticks_on_manual_clock_fast_and_exact() -> None:
-    node = iox2.NodeBuilder.new().create(iox2.ServiceType.Local)
-    subscriber = (
-        node.service_builder(iox2.ServiceName.new(ultrasonic_sensor.SERVICE_NAME))
-        .publish_subscribe(Distance)
-        .open_or_create()
-        .subscriber_builder()
-        .create()
-    )
-    seen: list[Time] = []
-
-    def check_delivery(t: Time, sent: Distance) -> None:
-        # Receive while the publisher is alive: samples live in the publisher's
-        # shared-memory segment and vanish when its node is dropped.
-        sample = subscriber.receive()
-        assert sample is not None
-        assert sample.payload().contents.distance_in_meters == sent.distance_in_meters
-        seen.append(t)
-
-    t0 = time.monotonic()
-    ultrasonic_sensor.run(
-        ManualClock(),
-        Shutdown(),
-        service_type=iox2.ServiceType.Local,
-        max_ticks=100,
-        on_tick=check_delivery,
-    )
-    elapsed = time.monotonic() - t0
-
-    assert elapsed < 1.0
-    assert seen == [k * ultrasonic_sensor.PERIOD for k in range(100)]
-
-
-def test_sensor_is_reproducible_with_seed() -> None:
-    def distances() -> list[float]:
-        out: list[float] = []
-        ultrasonic_sensor.run(
-            ManualClock(),
-            Shutdown(),
-            service_type=iox2.ServiceType.Local,
-            max_ticks=20,
-            on_tick=lambda t, d: out.append(d.distance_in_meters),
-        )
-        return out
-
-    assert distances() == distances()
 
 
 def test_shutdown_wakes_monotonic_sleep() -> None:
