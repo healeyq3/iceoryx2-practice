@@ -5,17 +5,25 @@ import path: the registry is an allowlist, and renaming a module does not
 break configs.
 
     @register("safety.emergency_brake")
-    @dataclass(frozen=True)
-    class EmergencyBrake: ...
+    @final
+    @dataclass(frozen=True, slots=True)
+    class EmergencyBrake(AbstractNode[State, Inputs, Outputs]): ...
 """
 
 from collections.abc import Callable
+from typing import Any
 
-_KINDS: dict[str, type] = {}
+from larry.node import AbstractNode
+
+type NodeClass = type[AbstractNode[Any, Any, Any]]
+
+_KINDS: dict[str, NodeClass] = {}
 
 
-def register[C: type](kind: str) -> Callable[[C], C]:
+def register[C: NodeClass](kind: str) -> Callable[[C], C]:
     def add(cls: C) -> C:
+        if not issubclass(cls, AbstractNode):  # pyright: ignore[reportUnnecessaryIsInstance]  # runtime guard
+            raise TypeError(f"{cls.__name__} must subclass AbstractNode")
         if kind in _KINDS and _KINDS[kind] is not cls:
             raise ValueError(f"node kind {kind!r} is registered twice ({_KINDS[kind].__name__}, {cls.__name__})")
         _KINDS[kind] = cls
@@ -24,7 +32,7 @@ def register[C: type](kind: str) -> Callable[[C], C]:
     return add
 
 
-def kinds() -> dict[str, type]:
+def kinds() -> dict[str, NodeClass]:
     """Registered kinds. Kinds register when their module is imported; the
     consumer imports the node packages it wants (larry.config imports larry.nodes)."""
     return dict(_KINDS)

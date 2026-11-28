@@ -61,6 +61,14 @@ A view costs the same for any size. A copy costs time proportional to size × re
 
 ## Messages
 
+### E-12 Message timestamps (incomplete)
+
+**Now.** Messages carry no timestamps. A reader cannot tell a fresh sample from a stale one. Example: if the sensor stalls, the brake keeps acting on its last readings and does not know their age.
+
+**Proposal.** A shared `Header` struct in `idl/larry.idl` (sample time, and later the source tick index), included in every message. Nodes then use `t` to reject stale inputs. Replay (step 8) and the clock alignment in `to-toss.md` also need source timestamps.
+
+**Trigger.** Step 4: the sim world is the first source of sample times.
+
 ### E-07 `Position` and `State` precision
 
 They use `c_float` (32-bit). The goal `123.456` arrives as `123.45600128…`. Decide in the IDL step (step 3) whether to use `c_double`.

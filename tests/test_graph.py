@@ -1,7 +1,7 @@
 """Step 3b: the graph catches wiring mistakes at construction time."""
 
-from dataclasses import dataclass, field
-from typing import Annotated
+from dataclasses import dataclass
+from typing import Annotated, final, override
 
 import pytest
 
@@ -12,6 +12,8 @@ from larry.clock import ManualClock, Time
 from larry.graph import Event, Graph, GraphError, Instance, Stream
 from larry.messages import BrakeCommand, Distance, DistanceEvent, HealthEvent, Position
 from larry.nodes.emergency_brake import EmergencyBrake
+from larry.node import AbstractNode
+from larry.nodes import ultrasonic_sensor as sensor
 from larry.nodes.ultrasonic_sensor import UltrasonicSensor
 from larry.ports import StreamOut
 from larry.runtime import TickRecord, run_lockstep
@@ -88,25 +90,39 @@ def test_duplicate_names() -> None:
 
 
 @dataclass(frozen=True)
-class _Outputs:
+class _WrongOutputs:
     distance: Annotated[tuple[Distance, ...], StreamOut(Distance)] = ()
-    alarms: Annotated[tuple[DistanceEvent, ...], StreamOut(Distance)] = ()  # deliberately wrong kind
+    alarms: Annotated[tuple[Distance, ...], StreamOut(Distance)] = ()  # deliberately a stream, not an event
 
 
-@dataclass(frozen=True)
-class WallAtTwoMeters:
+@final
+@dataclass(frozen=True, slots=True)
+class WallAtTwoMeters(AbstractNode[None, sensor.Inputs, sensor.Outputs]):
     """Stand-in for the sensor: a wall that is always 2 m away."""
 
     name: str = "ultrasonic_sensor"
-    inputs: type = field(default=UltrasonicSensor().inputs, init=False, repr=False)
-    outputs: type = field(default=UltrasonicSensor().outputs, init=False, repr=False)
 
+    @override
     def init(self) -> None:
         return None
 
-    def step(self, state: None, _inputs: object, _t: Time, /) -> tuple[None, object]:
-        out = UltrasonicSensor().outputs
-        return state, out(distance=(Distance(2.0, 0.0),), alarms=(DistanceEvent.OBSTACLE_TOO_CLOSE,))
+    @override
+    def step(self, state: None, _inputs: sensor.Inputs, _t: Time, /) -> tuple[None, sensor.Outputs]:
+        return state, sensor.Outputs(distance=(Distance(2.0, 0.0),), alarms=(DistanceEvent.OBSTACLE_TOO_CLOSE,))
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class WrongKindSensor(AbstractNode[None, sensor.Inputs, _WrongOutputs]):
+    name: str = "ultrasonic_sensor"
+
+    @override
+    def init(self) -> None:
+        return None
+
+    @override
+    def step(self, state: None, _inputs: sensor.Inputs, _t: Time, /) -> tuple[None, _WrongOutputs]:
+        return state, _WrongOutputs()
 
 
 def test_replace_swaps_node_without_touching_others() -> None:
@@ -119,9 +135,5 @@ def test_replace_swaps_node_without_touching_others() -> None:
 
 
 def test_replacement_is_validated() -> None:
-    @dataclass(frozen=True)
-    class Bad(WallAtTwoMeters):
-        outputs: type = field(default=_Outputs, init=False, repr=False)
-
     with pytest.raises(GraphError, match="stream port wired to event service"):
-        SYSTEM.replace("ultrasonic_sensor", Instance(Bad(), SENSOR))
+        SYSTEM.replace("ultrasonic_sensor", Instance(WrongKindSensor(), SENSOR))

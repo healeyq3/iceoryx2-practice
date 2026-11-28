@@ -9,11 +9,12 @@ function of (time since start, seed), so runs reproduce exactly.
 """
 
 import random
-from dataclasses import dataclass, field
-from typing import Annotated
+from dataclasses import dataclass
+from typing import Annotated, final, override
 
 from larry.clock import NS_PER_S, Time
 from larry.messages import Distance, DistanceEvent
+from larry.node import AbstractNode
 from larry.ports import EventOut, StreamOut
 from larry.registry import register
 
@@ -44,17 +45,18 @@ def measure(elapsed: Time, seed: int) -> float:
 
 
 @register("sensor.ultrasonic.scripted")
-@dataclass(frozen=True)
-class UltrasonicSensor:
+@final
+@dataclass(frozen=True, slots=True)
+class UltrasonicSensor(AbstractNode[State, Inputs, Outputs]):
     seed: int = 0
     threshold_m: float = 5.0
     name: str = "ultrasonic_sensor"
-    inputs: type[Inputs] = field(default=Inputs, init=False, repr=False)
-    outputs: type[Outputs] = field(default=Outputs, init=False, repr=False)
 
+    @override
     def init(self) -> State:
         return None
 
+    @override
     def step(self, state: State, _inputs: Inputs, t: Time, /) -> tuple[State, Outputs]:
         start = t if state is None else state
         d = measure(t - start, self.seed)

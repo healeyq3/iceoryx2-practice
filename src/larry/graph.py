@@ -24,7 +24,7 @@ from typing import Any
 
 from larry.message import Message
 from larry.ports import EventIn, EventOut, InPort, OutPort, Port, StreamIn, StreamOut, input_ports, output_ports
-from larry.node import Node
+from larry.node import AbstractNode
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ class GraphError(ValueError):
 class Instance:
     """A node plus its wiring. Ports are resolved: `service` is filled in."""
 
-    node: Node[Any, Any, Any]
+    node: AbstractNode[Any, Any, Any]
     wiring: Mapping[str, str] = field(default_factory=dict[str, str])
 
     @property
