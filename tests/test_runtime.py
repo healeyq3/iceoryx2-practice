@@ -122,7 +122,7 @@ def test_stream_depth_drops_oldest_and_events_collapse(kind: str) -> None:
     assert reader.take() == () and events.take() == ()  # tick 0: nothing yet
 
     for i in range(5):
-        writer.write(Distance(float(i), 0.0))
+        writer.write(Distance(distance_in_meters=float(i)))
     for e in (7, 3, 7, 7):
         notifier.write(e)
     end_tick()
@@ -139,10 +139,10 @@ def test_reader_copies_survive_publisher() -> None:
     rx, tx = make("rx"), make("tx")
     reader = rx.stream_reader(StreamIn(Distance, service="copy_probe"))
     writer = tx.stream_writer(StreamOut(Distance, service="copy_probe"))
-    writer.write(Distance(1.5, 0.0))
+    writer.write(Distance(distance_in_meters=1.5))
     [msg] = reader.take()  # take while the publisher lives (see larry.transports.iox)
     del writer, tx  # drop the publisher and its node, and with them the shared memory
-    assert msg == Distance(1.5, 0.0)  # owned copy: still valid
+    assert msg == Distance(distance_in_meters=1.5)  # owned copy: still valid
 
 
 def test_port_declaration_errors_are_caught() -> None:
@@ -172,7 +172,7 @@ def test_zmq_rejects_wrong_payload_type() -> None:
     assert isinstance(tx, TickSync)
     tx.ready()
     reader.take()
-    writer.write(Distance(1.0, 2.0))
+    writer.write(Distance(distance_in_meters=1.0))
     tx.end_tick()
     with pytest.raises(TypeError, match="expected b'larry::Position'"):
         reader.take()

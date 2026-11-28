@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Annotated, final, override
 
 from larry.clock import NS_PER_S, Time
-from larry.messages import Distance, DistanceEvent
+from larry.messages import Distance, DistanceEvent, Header
 from larry.node import AbstractNode
 from larry.ports import EventOut, StreamOut
 from larry.registry import register
@@ -61,4 +61,6 @@ class UltrasonicSensor(AbstractNode[State, Inputs, Outputs]):
         start = t if state is None else state
         d = measure(t - start, self.seed)
         alarms = (DistanceEvent.OBSTACLE_TOO_CLOSE,) if d < self.threshold_m else ()
-        return start, Outputs(distance=(Distance(distance_in_meters=d, some_other_property=42.0),), alarms=alarms)
+        return start, Outputs(
+            distance=(Distance(header=Header(stamp_ns=t), distance_in_meters=d, some_other_property=42.0),), alarms=alarms
+        )

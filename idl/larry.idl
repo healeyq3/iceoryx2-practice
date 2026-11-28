@@ -3,27 +3,54 @@
 //   uv run python -m larry.idl
 module larry {
 
+  // Shared by every message (docs/enhancements.md E-12).
+  // stamp_ns: the time the data is valid for, on the source's injected clock
+  // (ns). A measurement: when it was sampled. An estimate: the time of the data
+  // it came from. A command: the tick time it was issued at. In lockstep this is
+  // the tick time t_k, so the tick index is k = (stamp_ns - t_0) / h exactly.
+  struct Header {
+    int64 stamp_ns;
+  };
+
   // Distance to the nearest obstacle (iceoryx2 book: publish-subscribe page).
   struct Distance {
+    Header header;
     double distance_in_meters;
     float some_other_property;
   };
 
   // A goal position (iceoryx2 book: request-response page).
   struct Position {
+    Header header;
     float position[2];
   };
 
   // Larry's state, streamed back while driving (iceoryx2 book: request-response page).
+  // Local frame: x forward from the start, y left; metres and m/s.
   struct State {
+    Header header;
     float position[2];
-    float speed[2];  // NOTE(quill): hmm..mean velocity?
+    float velocity[2];  // (vx, vy); was `speed`
   };
 
   // Emergency brake request from the mission unit to the control unit (R-F-04).
   struct BrakeCommand {
+    Header header;
     boolean engaged;
     double distance_in_meters;  // the reading that triggered it
+  };
+
+  // Guidance from the mission unit to the control unit (R-F-03): a velocity setpoint.
+  struct Guidance {
+    Header header;
+    float velocity[2];  // (vx, vy), m/s, local frame
+  };
+
+  // What the control unit applies to the vehicle: a commanded acceleration.
+  // Inside the control unit / sim only; never on an MU service in deployment.
+  struct Actuation {
+    Header header;
+    float acceleration[2];  // m/s^2, local frame
   };
 
   // Events on the distance sensor's event service (event-driven-communication page).

@@ -10,7 +10,7 @@ from pathlib import Path
 from larry.config import load
 from larry.clock import ManualClock, Time
 from larry.graph import Event, Graph, GraphError, Instance, Stream
-from larry.messages import BrakeCommand, Distance, DistanceEvent, HealthEvent, Position
+from larry.messages import BrakeCommand, Distance, DistanceEvent, Header, HealthEvent, Position
 from larry.nodes.emergency_brake import EmergencyBrake
 from larry.node import AbstractNode
 from larry.nodes import ultrasonic_sensor as sensor
@@ -107,8 +107,9 @@ class WallAtTwoMeters(AbstractNode[None, sensor.Inputs, sensor.Outputs]):
         return None
 
     @override
-    def step(self, state: None, _inputs: sensor.Inputs, _t: Time, /) -> tuple[None, sensor.Outputs]:
-        return state, sensor.Outputs(distance=(Distance(2.0, 0.0),), alarms=(DistanceEvent.OBSTACLE_TOO_CLOSE,))
+    def step(self, state: None, _inputs: sensor.Inputs, t: Time, /) -> tuple[None, sensor.Outputs]:
+        wall = Distance(header=Header(stamp_ns=t), distance_in_meters=2.0)
+        return state, sensor.Outputs(distance=(wall,), alarms=(DistanceEvent.OBSTACLE_TOO_CLOSE,))
 
 
 @final
@@ -131,7 +132,8 @@ def test_replace_swaps_node_without_touching_others() -> None:
     trace: list[TickRecord] = []
     run_lockstep([(i, bus.transport(i.name)) for i in g.instances], ManualClock(), 10**8, 3, on_tick=trace.append)
     [brake] = [r.outputs.brake for r in trace if r.node == "emergency_brake" and r.outputs.brake]
-    assert brake == (BrakeCommand(engaged=True, distance_in_meters=2.0),)
+    [rec] = [r for r in trace if r.node == "emergency_brake" and r.outputs.brake]
+    assert brake == (BrakeCommand(header=Header(stamp_ns=rec.t), engaged=True, distance_in_meters=2.0),)
 
 
 def test_replacement_is_validated() -> None:

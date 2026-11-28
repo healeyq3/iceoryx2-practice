@@ -7,7 +7,7 @@ from typing import ClassVar
 
 from larry.message import Message
 
-__all__ = ['BrakeCommand', 'Distance', 'DistanceEvent', 'EVENT_REGISTRY', 'HealthEvent', 'Position', 'REGISTRY', 'State']
+__all__ = ['Actuation', 'BrakeCommand', 'Distance', 'DistanceEvent', 'EVENT_REGISTRY', 'Guidance', 'Header', 'HealthEvent', 'Position', 'REGISTRY', 'State']
 
 
 class DistanceEvent(IntEnum):
@@ -23,79 +23,136 @@ class HealthEvent(IntEnum):
     BATTERY_IS_LOW = 1
 
 
-class Distance(Message):
-    """Distance to the nearest obstacle (iceoryx2 book: publish-subscribe page).
+class Header(Message):
+    """the tick time t_k, so the tick index is k = (stamp_ns - t_0) / h exactly.
 
-    larry::Distance: 16 bytes, align 8.
+    larry::Header: 8 bytes, align 8.
     """
 
     _fields_ = [
+        ("stamp_ns", ctypes.c_int64),
+    ]
+    IDL_NAME: ClassVar[str] = "larry::Header"
+    SCHEMA_HASH: ClassVar[str] = "0f3407934c325e8d"
+    SIZE: ClassVar[int] = 8
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'stamp_ns': 0}
+
+
+class Distance(Message):
+    """Distance to the nearest obstacle (iceoryx2 book: publish-subscribe page).
+
+    larry::Distance: 24 bytes, align 8.
+    """
+
+    _fields_ = [
+        ("header", Header),
         ("distance_in_meters", ctypes.c_double),
         ("some_other_property", ctypes.c_float),
     ]
     IDL_NAME: ClassVar[str] = "larry::Distance"
-    SCHEMA_HASH: ClassVar[str] = "8e48ebc2ebdb930b"
-    SIZE: ClassVar[int] = 16
+    SCHEMA_HASH: ClassVar[str] = "93054af98e419859"
+    SIZE: ClassVar[int] = 24
     ALIGN: ClassVar[int] = 8
-    OFFSETS: ClassVar[dict[str, int]] = {'distance_in_meters': 0, 'some_other_property': 8}
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'distance_in_meters': 8, 'some_other_property': 16}
 
 
 class Position(Message):
     """A goal position (iceoryx2 book: request-response page).
 
-    larry::Position: 8 bytes, align 4.
+    larry::Position: 16 bytes, align 8.
     """
 
     _fields_ = [
+        ("header", Header),
         ("position", ctypes.c_float * 2),
     ]
     IDL_NAME: ClassVar[str] = "larry::Position"
-    SCHEMA_HASH: ClassVar[str] = "ab39aa7d656218e4"
-    SIZE: ClassVar[int] = 8
-    ALIGN: ClassVar[int] = 4
-    OFFSETS: ClassVar[dict[str, int]] = {'position': 0}
+    SCHEMA_HASH: ClassVar[str] = "de80e2b1077ba487"
+    SIZE: ClassVar[int] = 16
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'position': 8}
 
 
 class State(Message):
-    """Larry's state, streamed back while driving (iceoryx2 book: request-response page).
+    """Local frame: x forward from the start, y left; metres and m/s.
 
-    larry::State: 16 bytes, align 4.
+    larry::State: 24 bytes, align 8.
     """
 
     _fields_ = [
+        ("header", Header),
         ("position", ctypes.c_float * 2),
-        ("speed", ctypes.c_float * 2),  # NOTE(quill): hmm..mean velocity?
+        ("velocity", ctypes.c_float * 2),  # (vx, vy); was `speed`
     ]
     IDL_NAME: ClassVar[str] = "larry::State"
-    SCHEMA_HASH: ClassVar[str] = "cb3fc39375218c69"
-    SIZE: ClassVar[int] = 16
-    ALIGN: ClassVar[int] = 4
-    OFFSETS: ClassVar[dict[str, int]] = {'position': 0, 'speed': 8}
+    SCHEMA_HASH: ClassVar[str] = "b14bf711490f21ef"
+    SIZE: ClassVar[int] = 24
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'position': 8, 'velocity': 16}
 
 
 class BrakeCommand(Message):
     """Emergency brake request from the mission unit to the control unit (R-F-04).
 
-    larry::BrakeCommand: 16 bytes, align 8.
+    larry::BrakeCommand: 24 bytes, align 8.
     """
 
     _fields_ = [
+        ("header", Header),
         ("engaged", ctypes.c_bool),
         ("distance_in_meters", ctypes.c_double),  # the reading that triggered it
     ]
     IDL_NAME: ClassVar[str] = "larry::BrakeCommand"
-    SCHEMA_HASH: ClassVar[str] = "376d29ce2238c113"
+    SCHEMA_HASH: ClassVar[str] = "902e24d276930ecc"
+    SIZE: ClassVar[int] = 24
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'engaged': 8, 'distance_in_meters': 16}
+
+
+class Guidance(Message):
+    """Guidance from the mission unit to the control unit (R-F-03): a velocity setpoint.
+
+    larry::Guidance: 16 bytes, align 8.
+    """
+
+    _fields_ = [
+        ("header", Header),
+        ("velocity", ctypes.c_float * 2),  # (vx, vy), m/s, local frame
+    ]
+    IDL_NAME: ClassVar[str] = "larry::Guidance"
+    SCHEMA_HASH: ClassVar[str] = "0388a5fb7adbeeca"
     SIZE: ClassVar[int] = 16
     ALIGN: ClassVar[int] = 8
-    OFFSETS: ClassVar[dict[str, int]] = {'engaged': 0, 'distance_in_meters': 8}
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'velocity': 8}
+
+
+class Actuation(Message):
+    """Inside the control unit / sim only; never on an MU service in deployment.
+
+    larry::Actuation: 16 bytes, align 8.
+    """
+
+    _fields_ = [
+        ("header", Header),
+        ("acceleration", ctypes.c_float * 2),  # m/s^2, local frame
+    ]
+    IDL_NAME: ClassVar[str] = "larry::Actuation"
+    SCHEMA_HASH: ClassVar[str] = "3e442c86b615bfda"
+    SIZE: ClassVar[int] = 16
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'acceleration': 8}
 
 
 # IDL scoped name -> class, for recorders and replayers.
 REGISTRY: dict[str, type[Message]] = {
+    "larry::Header": Header,
     "larry::Distance": Distance,
     "larry::Position": Position,
     "larry::State": State,
     "larry::BrakeCommand": BrakeCommand,
+    "larry::Guidance": Guidance,
+    "larry::Actuation": Actuation,
 }
 EVENT_REGISTRY: dict[str, type[IntEnum]] = {
     "larry::DistanceEvent": DistanceEvent,

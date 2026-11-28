@@ -5,12 +5,13 @@ from typing import final, override
 
 import pytest
 
-from larry.clock import Time
-from larry.messages import Distance
+from larry.clock import NS_PER_S, Time
+from larry.messages import BrakeCommand, Distance, DistanceEvent, Header
 from larry.node import AbstractNode
 from larry.nodes.emergency_brake import EmergencyBrake
 from larry.nodes.emergency_brake import Inputs as BrakeInputs
 from larry.nodes.emergency_brake import Outputs as BrakeOutputs
+from larry.nodes.emergency_brake import State as BrakeState
 from larry.registry import register
 
 
@@ -85,5 +86,24 @@ def test_registry_rejects_non_nodes() -> None:
 
     with pytest.raises(TypeError, match="must subclass AbstractNode"):
         register("test.not_a_node")(NotANode)  # pyright: ignore[reportArgumentType]
+
+
+# --- E-12: the brake rejects stale samples -------------------------------------------
+
+
+def brake_step(sample_age_s: float) -> tuple[BrakeCommand, ...]:
+    t = 10 * NS_PER_S
+    sample = Distance(header=Header(stamp_ns=t - int(sample_age_s * NS_PER_S)), distance_in_meters=1.0)
+    _, out = EmergencyBrake(max_age_s=0.25).step(BrakeState(), BrakeInputs((sample,), (DistanceEvent.OBSTACLE_TOO_CLOSE,)), t)
+    return out.brake
+
+
+def test_brake_acts_on_fresh_samples() -> None:
+    assert [b.engaged for b in brake_step(0.1)] == [True]
+    assert [b.engaged for b in brake_step(-0.05)] == [True]  # stamped just after t (free-running)
+
+
+def test_brake_ignores_stale_samples() -> None:
+    assert brake_step(0.3) == ()
 
 
