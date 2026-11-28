@@ -10,6 +10,7 @@ saw and produced; to-toss.md "log tick inputs").
   Cross-process lockstep is step 5.
 """
 
+import itertools
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, fields
 from enum import IntEnum
@@ -133,21 +134,28 @@ def run_lockstep(
     instances: Iterable[tuple["Instance", AbstractTransport]],
     clock: AbstractClock,
     period: Duration,
-    ticks: int,
+    ticks: int | None,
     *,
     on_tick: OnTick | None = None,
+    shutdown: Shutdown | None = None,
 ) -> None:
     """In-process lockstep (Jacobi form): all reads, then all steps, then all writes.
 
     Reading everything before anyone writes is what makes each node see exactly
     the previous tick's outputs, independent of node order.
+
+    With a real clock this paces a group of nodes in one process (larry.run
+    group): lockstep among themselves, free-running towards everything else.
+    `ticks=None` runs until `shutdown` is requested.
     """
     wired = [Wired(instance, transport) for instance, transport in instances]
     for w in wired:  # after all ports exist, so every writer knows its readers
         w.ready()
     states = [w.node.init() for w in wired]
     t0 = clock.now()
-    for k in range(ticks):
+    for k in itertools.count() if ticks is None else range(ticks):
+        if shutdown is not None and shutdown.requested:
+            break
         t = t0 + k * period
         clock.sleep_until(t)
         inputs = [w.read() for w in wired]

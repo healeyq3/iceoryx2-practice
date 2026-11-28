@@ -67,3 +67,16 @@ node_packages = ["fakes.nodes"]
 - Kinds start with `fake.` exactly when they are defined in `fakes` (`larry.registry`). So `grep fake. configs/x.toml` finds every fake in a config.
 
 Packaging: `uv_build` accepts several top-level modules, so `pyproject.toml` has `module-name = ["larry", "fakes"]`. Both are installed. The separation is by package and import discipline, not by distribution. A deployment build that must not contain fakes would be a second distribution; there is no need for one yet.
+
+## 6 Links
+
+A service that leaves the computer is a *link* (`bridges.md`): a stream of `larry::MavlinkFrame`, plus an entry in `[links]`:
+
+```toml
+[links]
+op_uplink = { udp = "127.0.0.1:14603", loss = 0.3, seed = 1 }
+```
+
+- Free-running, the writer sends each frame as one UDP datagram to `udp`, and the reader binds it. In lockstep, a link stays on the in-process transport.
+- `loss` drops the writer's frames with a generator seeded by (`seed`, service). So a lockstep run with a lossy link is reproducible.
+- Checked: the service exists and carries `MavlinkFrame`; the address parses; the loss is a probability; no two links share an address.

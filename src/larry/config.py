@@ -208,6 +208,7 @@ class Resolved:
     run: RunConfig
     graph: Graph
     sources: tuple[str, ...]
+    links: Mapping[str, "Link"] = dataclasses.field(default_factory=dict[str, "Link"])
 
     @property
     def hash(self) -> str:
@@ -231,16 +232,53 @@ class Resolved:
         }
 
 
+@dataclass(frozen=True)
+class Link:
+    """A service that leaves this computer (docs/bridges.md): MAVLink frames over
+    UDP. Its writer sends to `address`; its reader binds it. `loss` > 0 emulates a
+    lossy link on the writer side, seeded by `seed` (reproducible in lockstep)."""
+
+    host: str
+    port: int
+    loss: float = 0.0
+    seed: int = 0
+
+
+def _links(data: Table, services: Mapping[str, Service]) -> dict[str, Link]:
+    out: dict[str, Link] = {}
+    for name, spec in _table("links", data.get("links", {})).items():
+        where = f"links.{name}"
+        spec = _table(where, spec)
+        _expect_keys(where, spec, {"udp", "loss", "seed"}, {"udp"})
+        service = services.get(name)
+        if not isinstance(service, Stream) or service.type is not messages.MavlinkFrame:
+            raise ConfigError(f"{where}: a link must be a declared stream service of larry::MavlinkFrame")
+        host, sep, port = str(spec["udp"]).rpartition(":")
+        if not sep or not host or not port.isdigit() or not 0 < int(port) < 65_536:
+            raise ConfigError(f"{where}.udp: expected 'host:port', got {spec['udp']!r}")
+        loss, seed = spec.get("loss", 0.0), spec.get("seed", 0)
+        if isinstance(loss, bool) or not isinstance(loss, (int, float)) or not 0.0 <= loss <= 1.0:
+            raise ConfigError(f"{where}.loss: expected a probability in [0, 1], got {loss!r}")
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            raise ConfigError(f"{where}.seed: expected int, got {seed!r}")
+        out[name] = Link(host, int(port), float(loss), seed)
+    addresses = [(lk.host, lk.port) for lk in out.values()]
+    if dupes := sorted({f"{h}:{p}" for h, p in addresses if addresses.count((h, p)) > 1}):
+        raise ConfigError(f"links: address used by more than one link: {dupes}")
+    return out
+
+
 def resolve(data: Table, sources: tuple[str, ...] = ()) -> Resolved:
-    _expect_keys("config", data, {"run", "services", "nodes"})
+    _expect_keys("config", data, {"run", "services", "nodes", "links"})
     run = _run_config(data)
+    services = _services(data)
     try:
-        graph = Graph(_services(data), _instances(data, run.packages))
+        graph = Graph(services, _instances(data, run.packages))
     except GraphError as e:
         raise ConfigError(f"graph: {e}") from e
     except TypeError as e:  # e.g. a node's declared ports are malformed
         raise ConfigError(str(e)) from e
-    return Resolved(data, run, graph, sources)
+    return Resolved(data, run, graph, sources, _links(data, services))
 
 
 def load(base: Path, *overlays: Path, override: Mapping[str, Any] | None = None) -> Resolved:

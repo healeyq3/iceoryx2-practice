@@ -1,12 +1,14 @@
 """The abstract/final pattern holds for every interface implementation."""
 
 
+import socket
+
 import iceoryx2 as iox2
 import pytest
 
 from larry.abstract import Module
 from larry.clock import AbstractClock, ManualClock, MonotonicClock
-from larry.messages import Distance, DistanceEvent
+from larry.messages import Distance, DistanceEvent, MavlinkFrame
 from larry.ports import (
     AbstractEventReader,
     AbstractEventWriter,
@@ -20,6 +22,8 @@ from larry.ports import (
 )
 from larry.transports.iox import IoxTransport
 from larry.transports.memory import Bus
+from larry.transports.link import Loss, Lossy, Routed
+from larry.transports.udp import UdpLink
 from larry.transports.zeromq import Network
 
 
@@ -37,6 +41,19 @@ def implementations() -> list[tuple[object, type]]:
             (tr.event_reader(EventIn(DistanceEvent, service=f"e{i}")), AbstractEventReader),
             (tr.event_writer(EventOut(DistanceEvent, service=f"e{i}")), AbstractEventWriter),
         ]
+    # Link transports (step 4b): UDP, and the combinators.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    udp = UdpLink({"link": ("127.0.0.1", port)})
+    lossy = Lossy(Routed(Bus().transport("t"), {"link": udp}), {"link": Loss(0.5)})
+    out += [
+        (udp, AbstractTransport),
+        (lossy, AbstractTransport),
+        (Routed(udp, {}), AbstractTransport),
+        (lossy.stream_reader(StreamIn(MavlinkFrame, service="link")), AbstractStreamReader),
+        (lossy.stream_writer(StreamOut(MavlinkFrame, service="link")), AbstractStreamWriter),
+    ]
     return out
 
 
