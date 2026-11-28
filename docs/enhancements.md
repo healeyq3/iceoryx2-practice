@@ -52,6 +52,8 @@ A view costs the same for any size. A copy costs time proportional to size × re
 
 **Now.** In lockstep (Jacobi form), each hop adds one tick. The sensor signals at tick $k$ and the brake acts at tick $k+1$: one full sensor period. R-N-02 requires *less* than one period.
 
+In sim the brake reaches the vehicle later still. With `configs/sim.toml`, the brake command acts at the fake control unit at $k+2$ and in the sim world at $k+3$. Over MAVLink (`configs/sim_mavlink.toml`), the bridge and the control unit's link side add two more ticks. R-N-02 measures only sensor to brake *command*, so these hops do not count against it, but they show up in the stopping distance.
+
 **Options.**
 - Run the brake at a higher rate than the sensor (multi-rate, `lockstep.md` §4).
 - Allow same-tick reads on selected edges (Gauss–Seidel on an acyclic subgraph).
@@ -78,7 +80,7 @@ The emergency brake ignores a `Distance` sample older than `max_age_s` (default 
 
 ### E-13 Clock alignment across computers
 
-**Now.** Header stamps from the control unit or the operator are on *their* clocks. The MAVLink bridges translate times with a fixed offset of zero. That is correct only on one host (the demo) and in lockstep, where there is one sim clock.
+**Now.** Header stamps from the control unit or the operator are on *their* clocks. The MAVLink bridges map `time_boot_ms` to MU time with an offset of zero and undo the uint32 wrap against the receiver's `t` (`larry.mavlink.codec.from_ms`). That is correct only on one host (the demo) and in lockstep, where there is one sim clock.
 
 **Proposal.** MAVLink `TIMESYNC` on each link. The bridge keeps an offset estimate and maps remote stamps into MU time. Log the offset (`to-toss.md` §4).
 
@@ -105,3 +107,37 @@ The return-type tables in `scripts/gen_iceoryx2_stubs.py` were verified at runti
 Candidates: a Rust or C++ node (cross-language payloads via the IDL), or a talos lab that uses this repo.
 
 **Trigger.** The IDL generator (step 3) can emit a second language.
+
+## Bridges and fakes (found in step 4)
+
+### E-14 Operator acks mean "received", not "accepted by the state machine"
+
+**Now.** The operator bridge acknowledges every known command with `MAV_RESULT_ACCEPTED` as soon as it arrives, and puts it on `operator_commands` once (`docs/bridges.md` §4). Nothing reads that service yet.
+
+**Proposal.** The state machine (step 5) answers each command. The bridge then acks with its verdict: DENIED in the wrong phase, TEMPORARILY_REJECTED while busy. This needs a reply path from the state machine to the bridge, either a stream keyed by command ID or request-response (E-03).
+
+**Trigger.** Step 5.
+
+### E-15 Command order on the lossy link
+
+**Now.** Commands arrive at most once, but not in order: under loss, a retry of command 2 can land after command 3 (`tests/test_mavlink.py`).
+
+**Options.** Have the bridge release commands in ID order, holding back a gap until it fills. Or let the state machine judge each command on its own merits; `task` then `leave_base` works in either order. The second option is simpler and fits a lossy link.
+
+**Trigger.** Step 5, when the state machine consumes commands.
+
+### E-16 Fake control unit: clearing a controlled stop
+
+**Now.** On MU heartbeat loss the fake control unit makes a controlled stop and latches it forever (`fakes.nodes.cu_link`). `about-larry.md` §2 says that the operator clears the fault. That message has no path to the control unit yet.
+
+**Proposal.** The MU forwards `LARRY_CMD_CLEAR_FAULT` (acked) to the control unit once its own heartbeat is back.
+
+**Trigger.** Step 5 (phases and authority handover).
+
+### E-17 Link service checks in the graph
+
+**Now.** A UDP link service must have exactly one reader process (it binds the address) and one writer. The graph checks one writer per service. A second reader of a link fails at startup with "address in use". In lockstep the bus allows several readers, so the mistake only shows up free-running.
+
+**Proposal.** `Graph` rejects a link service with more than one reader.
+
+**Trigger.** A config wires a link to two readers.

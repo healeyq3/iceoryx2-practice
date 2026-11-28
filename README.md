@@ -23,6 +23,15 @@ uv run python -m larry.run lockstep -O configs/sim.toml --show emergency_brake -
 # the same, free-running, one process per node over iceoryx2 (Ctrl+C or --seconds stops all):
 uv run python -m larry.run launch -O configs/sim.toml --seconds 12 --show emergency_brake --show ultrasonic_sensor
 
+# MAVLink demo (configs/sim_mavlink.toml, docs/bridges.md): control unit and operator behind MAVLink links.
+# All in one process, deterministic, 30% seeded loss on the operator link:
+uv run python -m larry.run lockstep -O configs/sim_mavlink.toml --ticks 120 --show operator_bridge --show cu_link
+# Free-running: MU nodes (iceoryx2), fake vehicle as one process, links over UDP (127.0.0.1:14601-14604):
+uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic_sensor,control_unit,cu_link --seconds 15 --show emergency_brake --show operator_bridge
+# ...or with an interactive operator (second terminal):
+uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic_sensor,control_unit,cu_link --exclude operator
+uv run python -m fakes.operator_cli -O configs/sim_mavlink.toml       # then type: start_up, task 30 0, abort, ...
+
 # deployment path: check once, run from the checked artifact
 uv run python -m larry.config check configs/larry.toml -o build/larry.json
 uv run python -m larry.run node emergency_brake --resolved build/larry.json
@@ -31,6 +40,8 @@ uv run pytest          # includes: every transport gives the same lockstep trace
 
 # messages are defined in idl/larry.idl; after editing it:
 uv run python -m larry.idl
+# the MAVLink dialect is idl/larry_mavlink.xml; after editing it:
+uv run python -m larry.mavlink.gen
 ```
 
 ## Layout
@@ -45,8 +56,9 @@ uv run python -m larry.idl
 | `larry.registry` | node kinds that config may name |
 | `larry.graph` | the checked graph: ports → services |
 | `larry.runtime` | runners: free-running and lockstep |
-| `larry.transports` | in-memory, iceoryx2, ZeroMQ |
+| `larry.transports` | in-memory, iceoryx2, ZeroMQ; UDP links, routing, seeded loss |
+| `idl/larry_mavlink.xml` → `larry.mavlink` | MAVLink dialect (generated), translation, ack/retry (pure); `docs/bridges.md` |
 | `larry.clock` | injected time, fixed-rate schedule, shutdown |
-| `fakes` (outside `larry`) | sim world, fake control unit; loaded only when a config names `fakes.nodes` |
+| `fakes` (outside `larry`) | sim world, fake control unit (+ its MAVLink side), fake operator (node and CLI); loaded only when a config names `fakes.nodes` |
 
 Design notes: `docs/`.
