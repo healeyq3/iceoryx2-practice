@@ -1,0 +1,33 @@
+# Overlay: the sim world and a fake control unit close the loop (docs/about-larry.md §7).
+#   uv run python -m larry.run lockstep -O configs/sim.toml
+#
+# Larry cruises toward a wall; the sim world stands in for the ultrasonic
+# sensor pipeline, the emergency brake fires, the fake control unit stops Larry.
+
+[run]
+node_packages = ["fakes.nodes"]   # fake.* kinds (allowlisted in larry.config)
+
+[services]
+guidance             = { stream = "larry::Guidance" }     # MU -> control unit
+vehicle_state        = { stream = "larry::State" }        # control unit -> MU (R-F-02)
+# Sim-internal: between the world and the fake control unit, never MU services.
+sim_truth            = { stream = "larry::State" }
+sim_actuation        = { stream = "larry::Actuation" }
+system_health_events = { event  = "larry::HealthEvent" }
+
+# The sim world replaces the sensor: a `kind` change replaces params and wiring.
+[nodes.ultrasonic_sensor]
+kind   = "fake.sim.world"
+params = { start_x_m = 5.0, wall_x_m = 20.0, threshold_m = 5.0, noise_m = 0.02, seed = 0 }
+wiring = { distance = "distance_to_obstacle", alarms = "distance_alarms", truth = "sim_truth", health = "system_health_events", actuation = "sim_actuation" }
+
+# Stand-in guidance until the planner exists (step 5).
+[nodes.cruise]
+kind   = "guidance.cruise"
+params = { velocity_x_mps = 2.0, velocity_y_mps = 0.0 }
+wiring = { guidance = "guidance" }
+
+[nodes.control_unit]
+kind   = "fake.control_unit"
+params = { gain_per_s = 2.0, max_accel_mps2 = 1.0, brake_decel_mps2 = 6.0, seed = 0 }
+wiring = { guidance = "guidance", brake = "emergency_brake", truth = "sim_truth", actuation = "sim_actuation", state = "vehicle_state" }

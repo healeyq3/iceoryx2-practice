@@ -51,3 +51,19 @@ Config as data moves wiring checks from compile time (as a Rust graph in code wo
 To compensate:
 - startup checks are strict (unknown keys, types, wiring, writers), and
 - a test loads every combination of the files in `configs/` (`tests/test_config.py`), so a broken config fails CI.
+
+## 5 Node packages (fakes)
+
+The sim nodes (`fake.sim.world`, `fake.control_unit`) live in `src/fakes/`, outside `larry` (`about-larry.md` §7). A config that uses them names their package:
+
+```toml
+[run]
+node_packages = ["fakes.nodes"]
+```
+
+- `larry.nodes` is always loaded. Every other package must be in `larry.config.NODE_PACKAGES`, an allowlist in code. So a config still cannot import arbitrary modules.
+- A node's `kind` must come from a package that *this config* loads. A process that has imported `fakes` for some other reason still refuses `fake.*` kinds in a config that does not name `fakes.nodes`.
+- `larry` names `fakes.nodes` only as a string, and imports it only when a config asks. `tests/test_sim.py` checks that loading the base config leaves `fakes` unimported.
+- Kinds start with `fake.` exactly when they are defined in `fakes` (`larry.registry`). So `grep fake. configs/x.toml` finds every fake in a config.
+
+Packaging: `uv_build` accepts several top-level modules, so `pyproject.toml` has `module-name = ["larry", "fakes"]`. Both are installed. The separation is by package and import discipline, not by distribution. A deployment build that must not contain fakes would be a second distribution; there is no need for one yet.

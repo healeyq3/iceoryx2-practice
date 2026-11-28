@@ -18,6 +18,11 @@ uv run python -m larry.run node ultrasonic_sensor
 # all nodes in one process, lockstep, simulated time (runs instantly):
 uv run python -m larry.run lockstep --transport memory     # or: iceoryx2, zmq
 
+# sim demo (configs/sim.toml): Larry cruises toward a wall, the brake fires, Larry stops short.
+uv run python -m larry.run lockstep -O configs/sim.toml --show emergency_brake --show control_unit
+# the same, free-running, one process per node over iceoryx2 (Ctrl+C or --seconds stops all):
+uv run python -m larry.run launch -O configs/sim.toml --seconds 12 --show emergency_brake --show ultrasonic_sensor
+
 # deployment path: check once, run from the checked artifact
 uv run python -m larry.config check configs/larry.toml -o build/larry.json
 uv run python -m larry.run node emergency_brake --resolved build/larry.json
@@ -42,5 +47,6 @@ uv run python -m larry.idl
 | `larry.runtime` | runners: free-running and lockstep |
 | `larry.transports` | in-memory, iceoryx2, ZeroMQ |
 | `larry.clock` | injected time, fixed-rate schedule, shutdown |
+| `fakes` (outside `larry`) | sim world, fake control unit; loaded only when a config names `fakes.nodes` |
 
 Design notes: `docs/`.

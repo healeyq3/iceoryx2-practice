@@ -11,11 +11,19 @@ Overlay rules: tables merge, other values replace. If an overlay sets a node's
 `kind`, that node's `params` and `wiring` are replaced, not merged (the base
 implementation's params mean nothing to a different implementation).
 `enabled = false` removes a node.
+
+Node packages: `larry.nodes` is always loaded. A config may ask for more with
+`[run] node_packages = ["fakes.nodes"]`. Each must be in `NODE_PACKAGES`, an
+allowlist in code, so a config still cannot import arbitrary modules. A node's
+`kind` must come from a package that this config loads. So the result does not
+depend on what else the process happens to have imported, and a deployment
+config that does not name `fakes.nodes` cannot run a fake.
 """
 
 import argparse
 import copy
 import dataclasses
+import importlib
 import hashlib
 import json
 import sys
@@ -25,13 +33,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, get_type_hints
 
-import larry.nodes  # noqa: F401  (importing registers every node kind)
 from larry import messages
 from larry.graph import Event, Graph, GraphError, Instance, Service, Stream
 from larry.registry import kinds
 
 ARTIFACT_FORMAT = 1
 TRANSPORTS = ("iceoryx2", "zmq", "memory")
+
+# Node packages a config may load ([run].node_packages). larry names them as
+# strings and imports one only when a config asks for it: nothing in larry
+# imports `fakes` otherwise. Importing a package registers its kinds.
+CORE_NODE_PACKAGE = "larry.nodes"
+NODE_PACKAGES = (CORE_NODE_PACKAGE, "fakes.nodes")
 
 type Table = dict[str, Any]
 
@@ -81,6 +94,12 @@ def _table(where: str, value: Any) -> Table:
 class RunConfig:
     transport: str = "iceoryx2"
     period_ms: int = 100
+    node_packages: tuple[str, ...] = ()
+
+    @property
+    def packages(self) -> tuple[str, ...]:
+        """Every node package this config loads (larry.nodes first)."""
+        return (CORE_NODE_PACKAGE, *(p for p in self.node_packages if p != CORE_NODE_PACKAGE))
 
     @property
     def period_ns(self) -> int:
@@ -89,8 +108,15 @@ class RunConfig:
 
 def _run_config(data: Table) -> RunConfig:
     run = _table("run", data.get("run", {}))
-    _expect_keys("run", run, {"transport", "period_ms"})
-    cfg = RunConfig(**run)
+    _expect_keys("run", run, {"transport", "period_ms", "node_packages"})
+    packages: Any = run.get("node_packages", [])
+    if not isinstance(packages, list) or not all(isinstance(p, str) for p in packages):  # pyright: ignore[reportUnknownVariableType]
+        raise ConfigError(f"run.node_packages: expected a list of strings, got {packages!r}")
+    for p in packages:  # pyright: ignore[reportUnknownVariableType]
+        if p not in NODE_PACKAGES:
+            raise ConfigError(f"run.node_packages: {p!r} is not an allowed node package; allowed: {list(NODE_PACKAGES)}")
+    fields: Table = {**run, "node_packages": tuple(packages)}  # pyright: ignore[reportUnknownArgumentType]
+    cfg = RunConfig(**fields)
     if cfg.transport not in TRANSPORTS:
         raise ConfigError(f"run.transport: {cfg.transport!r} is not one of {list(TRANSPORTS)}")
     if not isinstance(cfg.period_ms, int) or isinstance(cfg.period_ms, bool) or cfg.period_ms <= 0:
@@ -140,8 +166,14 @@ def _params(where: str, cls: type, params: Table) -> Table:
     return {k: float(v) if hints[k] is float else v for k, v in params.items()}
 
 
-def _instances(data: Table) -> tuple[Instance, ...]:
-    registry = kinds()
+def _in_package(cls: type, packages: tuple[str, ...]) -> bool:
+    return any(cls.__module__ == p or cls.__module__.startswith(p + ".") for p in packages)
+
+
+def _instances(data: Table, packages: tuple[str, ...]) -> tuple[Instance, ...]:
+    for p in packages:  # each is allowlisted (_run_config)
+        importlib.import_module(p)  # registers its node kinds
+    registry = {k: c for k, c in kinds().items() if _in_package(c, packages)}
     out: list[Instance] = []
     for name, node in _table("nodes", data.get("nodes", {})).items():
         where = f"nodes.{name}"
@@ -150,7 +182,10 @@ def _instances(data: Table) -> tuple[Instance, ...]:
         if node.get("enabled", True) is False:
             continue
         if node["kind"] not in registry:
-            raise ConfigError(f"{where}.kind: unknown kind {node['kind']!r}; registered: {sorted(registry)}")
+            hint = ""
+            if (other := kinds().get(node["kind"])) is not None:
+                hint = f" (defined in {other.__module__}, a package this config does not load; see [run].node_packages)"
+            raise ConfigError(f"{where}.kind: unknown kind {node['kind']!r}{hint}; registered: {sorted(registry)}")
         cls = registry[node["kind"]]
         params = _params(f"{where}.params", cls, _table(f"{where}.params", node.get("params", {})))
         wiring = _table(f"{where}.wiring", node.get("wiring", {}))
@@ -200,7 +235,7 @@ def resolve(data: Table, sources: tuple[str, ...] = ()) -> Resolved:
     _expect_keys("config", data, {"run", "services", "nodes"})
     run = _run_config(data)
     try:
-        graph = Graph(_services(data), _instances(data))
+        graph = Graph(_services(data), _instances(data, run.packages))
     except GraphError as e:
         raise ConfigError(f"graph: {e}") from e
     except TypeError as e:  # e.g. a node's declared ports are malformed

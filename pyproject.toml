@@ -14,7 +14,9 @@ requires = ["uv_build>=0.13.10, <0.14"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "larry"
+# Two top-level packages: larry (the mission unit) and fakes (sim world, fake
+# control unit and operator; never imported by larry unless a config asks).
+module-name = ["larry", "fakes"]
 
 [dependency-groups]
 dev = [

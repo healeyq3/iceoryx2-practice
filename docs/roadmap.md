@@ -10,7 +10,7 @@ Deferred work with no fixed step: `enhancements.md`.
 | 3b | Graph spec (`larry.graph`, `larry.system`): nodes declare port names and types; the graph wires ports to services and checks the system. `Graph.replace` swaps a node for an adapter. Typed events (IntEnum). | done |
 | 3a | Message IDL: compare an OMG IDL subset with FlatBuffers on the real messages; generate `messages.py`. MAVLink XML is a third IDL (`pymavlink`). | done (`docs/idl.md`, `larry.idl`) |
 | 3c | Configuration (`docs/config.md`): TOML base + overlays, node registry, check → artifact → run pipeline. Tutorial code removed. `step` parameters positional-only. | done |
-| 4 | The outside world: fake control unit + sim world (dynamics, sensor-pipeline outputs), fake operator (`src/fakes/`); MAVLink bridges (operator link with ack + retry). Free-running first. | next |
+| 4 | The outside world: fake control unit + sim world (dynamics, sensor-pipeline outputs), fake operator (`src/fakes/`); MAVLink bridges (operator link with ack + retry). Free-running first. | 4a done: `Header` stamps (E-12), sim world, fake control unit, `configs/sim.toml`. 4b: MAVLink bridges, in progress |
 | 5 | Mission logic: state machine (phases, authority handover), straight-line planner and trajectory, obstacle fusion, battery low → return to base. Likely needs E-03. | |
 | 6 | Lockstep across processes and computers: external runner; end-of-tick markers over iceoryx2 (inside the MU) and MAVLink (outside). Decide E-04. | |
 | 7 | Recording: `iox2 service record` vs MCAP; record tick inputs. Needs E-08. | |

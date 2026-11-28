@@ -61,13 +61,28 @@ A view costs the same for any size. A copy costs time proportional to size × re
 
 ## Messages
 
-### E-12 Message timestamps (incomplete)
+### E-12 Message timestamps (done in step 4; two parts deferred)
 
-**Now.** Messages carry no timestamps. A reader cannot tell a fresh sample from a stale one. Example: if the sensor stalls, the brake keeps acting on its last readings and does not know their age.
+**Done (step 4).** Every message in `idl/larry.idl` starts with `Header { int64 stamp_ns; }`. `stamp_ns` is the time the data is valid for, on the source's injected clock:
+- for a measurement, the time it was sampled;
+- for an estimate, the time of the data it came from;
+- for a command, the tick time it was issued at.
 
-**Proposal.** A shared `Header` struct in `idl/larry.idl` (sample time, and later the source tick index), included in every message. Nodes then use `t` to reject stale inputs. Replay (step 8) and the clock alignment in `to-toss.md` also need source timestamps.
+The emergency brake ignores a `Distance` sample older than `max_age_s` (default 0.25 s, that is 2.5 sensor periods) at its tick time `t`. So a stalled sensor no longer keeps the brake acting on old readings (`tests/test_sim.py`).
 
-**Trigger.** Step 4: the sim world is the first source of sample times.
+**Not in the header, on purpose.**
+- *Source tick index.* A step function does not know its tick index $k$. Only the runner does. In lockstep, `stamp_ns` is $t_k$, so $k = (\text{stamp} - t_0)/h$ exactly, because times are integer nanoseconds. Cross-process lockstep (step 6) needs the tick index on the *link*, next to the end-of-tick marker. The ZMQ transport already works this way. See `bridges.md` §6 for MAVLink.
+- *Sequence number.* A per-writer counter would detect drops and duplicates. But every publishing node would have to count in its state. MAVLink already has a per-link sequence number. **Trigger:** a reader must tell "lost" from "not sent" on an iceoryx2 stream.
+
+**Deferred: clocks across computers (E-13).** `stamp_ns` compares correctly across processes on one host, where every free-running process uses `CLOCK_MONOTONIC`. Across computers it does not.
+
+### E-13 Clock alignment across computers
+
+**Now.** Header stamps from the control unit or the operator are on *their* clocks. The MAVLink bridges translate times with a fixed offset of zero. That is correct only on one host (the demo) and in lockstep, where there is one sim clock.
+
+**Proposal.** MAVLink `TIMESYNC` on each link. The bridge keeps an offset estimate and maps remote stamps into MU time. Log the offset (`to-toss.md` §4).
+
+**Trigger.** The MU and the control unit run on different computers.
 
 ### E-07 `Position` and `State` precision
 
