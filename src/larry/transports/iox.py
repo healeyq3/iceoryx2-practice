@@ -71,20 +71,43 @@ class IoxTransport:
             .create(service_type)
         )
 
-    def _pubsub(self, service: str, payload_type: type[Message]) -> iox2.PortFactoryPublishSubscribe:
-        return (
-            self._node.service_builder(iox2.ServiceName.new(service))
-            .publish_subscribe(payload_type)
-            .subscriber_max_buffer_size(MAX_DEPTH)
-            .enable_safe_overflow(True)
-            .open_or_create()
-        )
+    def _pubsub(self, service: str, payload_type: type[Message], depth: int = 1) -> iox2.PortFactoryPublishSubscribe:
+        """Open the service, or create it if it does not exist.
+
+        The creator fixes a service's settings; an opener may only *require* up
+        to them. So open with what this port needs (`depth`), and create with
+        room for any port (MAX_DEPTH). Using open_or_create with MAX_DEPTH would
+        fail to open services created by other programs with smaller buffers.
+        """
+
+        def builder() -> iox2.ServiceBuilderPublishSubscribe:
+            return self._node.service_builder(iox2.ServiceName.new(service)).publish_subscribe(payload_type)
+
+        for _ in range(3):  # another process may create it between our open and create
+            try:
+                return builder().subscriber_max_buffer_size(depth).enable_safe_overflow(True).open()
+            except iox2.PublishSubscribeOpenError as e:
+                if "DoesNotSupportRequestedMinBufferSize" in str(e):
+                    raise RuntimeError(
+                        f"service {service!r} already exists with a subscriber buffer smaller than {depth}. "
+                        "Another program created it with smaller settings; start larry nodes first, "
+                        "or stop that program."
+                    ) from e
+                if "DoesNotExist" not in str(e):
+                    raise
+            try:
+                return builder().subscriber_max_buffer_size(MAX_DEPTH).enable_safe_overflow(True).create()
+            except iox2.PublishSubscribeCreateError as e:
+                if "AlreadyExists" not in str(e):
+                    raise
+        raise RuntimeError(f"could not open or create service {service!r}")
 
     def _event(self, service: str) -> iox2.PortFactoryEvent:
         return self._node.service_builder(iox2.ServiceName.new(service)).event().open_or_create()
 
     def stream_reader[T: Message](self, port: StreamIn[T]) -> _StreamReader[T]:
-        subscriber = self._pubsub(port.service, port.type).subscriber_builder().buffer_size(port.depth).create()
+        factory = self._pubsub(port.service, port.type, port.depth)
+        subscriber = factory.subscriber_builder().buffer_size(port.depth).create()
         return _StreamReader(subscriber, port.type)
 
     def stream_writer[T: Message](self, port: StreamOut[T]) -> _StreamWriter[T]:

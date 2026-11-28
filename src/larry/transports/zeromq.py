@@ -277,4 +277,4 @@ class ZmqTransport:
 
 
 def _type_info(t: type[Any]) -> tuple[bytes, int]:
-    return t.__name__.encode(), ctypes.sizeof(t)
+    return t.type_name().encode(), ctypes.sizeof(t)  # IDL name, e.g. b"larry::Distance"

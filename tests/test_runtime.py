@@ -171,7 +171,7 @@ def test_zmq_rejects_wrong_payload_type() -> None:
     reader.take()
     writer.write(Distance(1.0, 2.0))
     tx.end_tick()
-    with pytest.raises(TypeError, match="expected b'Position'"):
+    with pytest.raises(TypeError, match="expected b'larry::Position'"):
         reader.take()
 
 

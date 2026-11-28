@@ -25,6 +25,9 @@ uv run python -m larry.run node ultrasonic_sensor
 uv run python -m larry.run lockstep --transport memory     # or: iceoryx2, zmq
 
 uv run pytest          # includes: every transport gives the same lockstep trace
+
+# messages are defined in idl/larry.idl; after editing it:
+uv run python -m larry.idl
 ```
 
-Layout: `larry.clock` (time) · `larry.ports` (what nodes need) · `larry.transports` (in-memory, iceoryx2, ZeroMQ) · `larry.runtime` (runners) · `larry.nodes` (step functions). Design notes: `docs/`.
+Layout: `idl/larry.idl` → `larry._messages` (messages) · `larry.graph` + `larry.system` (wiring) · `larry.clock` (time) · `larry.ports` (what nodes need) · `larry.transports` (in-memory, iceoryx2, ZeroMQ) · `larry.runtime` (runners) · `larry.nodes` (step functions). Design notes: `docs/`.

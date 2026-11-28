@@ -38,6 +38,14 @@ A view costs the same for any size. A copy costs time proportional to size × re
 
 **Trigger.** The autopilot client/server (tutorial request-response page) or the global config (tutorial blackboard page) moves onto `larry.runtime`.
 
+### E-11 Service settings in the graph
+
+**Now.** The process that creates an iceoryx2 service fixes its settings (subscriber buffer size, history, overflow). A later process may only *require* up to them. `IoxTransport` opens with what the port needs and creates with `MAX_DEPTH`. So larry nodes work together in any start order. But a foreign program (for example `larry.tutorial.brakes`) that creates the service first with default settings makes a later larry reader with `depth=3` fail (clear error).
+
+**Proposal.** Declare service settings in the graph (`Stream(Distance, max_depth=..., history=...)`). Every transport creates every service with the same settings, whatever the start order.
+
+**Trigger.** Services need different settings (history for late joiners, larger buffers), or foreign programs share services with larry.
+
 ## Timing
 
 ### E-04 Brake latency vs lockstep (R-N-02)

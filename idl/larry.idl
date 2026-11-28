@@ -1,0 +1,39 @@
+// Larry's mission-unit messages: the single definition.
+// Subset of OMG IDL 4.2 (docs/idl.md). Regenerate the Python code with:
+//   uv run python -m larry.idl
+module larry {
+
+  // Distance to the nearest obstacle (tutorial: publish-subscribe page).
+  struct Distance {
+    double distance_in_meters;
+    float some_other_property;
+  };
+
+  // A goal position (tutorial: request-response page).
+  struct Position {
+    float position[2];
+  };
+
+  // Larry's state, streamed back while driving (tutorial: request-response page).
+  struct State {
+    float position[2];
+    float speed[2];  // NOTE(quill): hmm..mean velocity?
+  };
+
+  // Emergency brake request from the mission unit to the control unit (R-F-04).
+  struct BrakeCommand {
+    boolean engaged;
+    double distance_in_meters;  // the reading that triggered it
+  };
+
+  // Events on the distance sensor's event service (event-driven-communication page).
+  enum DistanceEvent {
+    @value(5) OBSTACLE_TOO_CLOSE
+  };
+
+  // Events on "system_health_events" (event page).
+  enum HealthEvent {
+    @value(0) WALL_WAS_HIT,
+    @value(1) BATTERY_IS_LOW
+  };
+};
