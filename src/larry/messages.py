@@ -7,7 +7,19 @@ from typing import ClassVar
 
 from larry.message import Message
 
-__all__ = ['Actuation', 'BrakeCommand', 'Distance', 'DistanceEvent', 'EVENT_REGISTRY', 'Guidance', 'Header', 'HealthEvent', 'Position', 'REGISTRY', 'State']
+__all__ = ['Actuation', 'BrakeCommand', 'Distance', 'DistanceEvent', 'EVENT_REGISTRY', 'Guidance', 'Header', 'HealthEvent', 'MavlinkFrame', 'OperatorCommand', 'OperatorCommandKind', 'Position', 'REGISTRY', 'State']
+
+
+class OperatorCommandKind(IntEnum):
+    """larry::OperatorCommandKind"""
+
+    START_UP = 0
+    LEAVE_BASE = 1
+    TASK = 2
+    ABORT = 3
+    RETURN_TO_BASE = 4
+    UNLOAD_DONE = 5
+    CLEAR_FAULT = 6
 
 
 class DistanceEvent(IntEnum):
@@ -75,7 +87,7 @@ class Position(Message):
 
 
 class State(Message):
-    """Local frame: x forward from the start, y left; metres and m/s.
+    """Local frame: MAVLink LOCAL_NED without z (x north/forward, y east/right); m and m/s.
 
     larry::State: 24 bytes, align 8.
     """
@@ -144,6 +156,43 @@ class Actuation(Message):
     OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'acceleration': 8}
 
 
+class MavlinkFrame(Message):
+    """(the wire has no such field; MAVLink messages carry their own time_boot_ms).
+
+    larry::MavlinkFrame: 296 bytes, align 8.
+    """
+
+    _fields_ = [
+        ("header", Header),
+        ("length", ctypes.c_uint16),
+        ("data", ctypes.c_uint8 * 280),  # MAVLink v2 maximum frame size, signed
+    ]
+    IDL_NAME: ClassVar[str] = "larry::MavlinkFrame"
+    SCHEMA_HASH: ClassVar[str] = "e775a11901eb5295"
+    SIZE: ClassVar[int] = 296
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'length': 8, 'data': 10}
+
+
+class OperatorCommand(Message):
+    """operator bridge acknowledges every copy and drops retransmissions.
+
+    larry::OperatorCommand: 24 bytes, align 8.
+    """
+
+    _fields_ = [
+        ("header", Header),  # when the bridge received it
+        ("command_id", ctypes.c_uint32),
+        ("kind", ctypes.c_uint32),  # OperatorCommandKind
+        ("target", ctypes.c_float * 2),  # TASK: the task location (local frame); else zero
+    ]
+    IDL_NAME: ClassVar[str] = "larry::OperatorCommand"
+    SCHEMA_HASH: ClassVar[str] = "faaa254db90ace09"
+    SIZE: ClassVar[int] = 24
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'command_id': 8, 'kind': 12, 'target': 16}
+
+
 # IDL scoped name -> class, for recorders and replayers.
 REGISTRY: dict[str, type[Message]] = {
     "larry::Header": Header,
@@ -153,8 +202,11 @@ REGISTRY: dict[str, type[Message]] = {
     "larry::BrakeCommand": BrakeCommand,
     "larry::Guidance": Guidance,
     "larry::Actuation": Actuation,
+    "larry::MavlinkFrame": MavlinkFrame,
+    "larry::OperatorCommand": OperatorCommand,
 }
 EVENT_REGISTRY: dict[str, type[IntEnum]] = {
+    "larry::OperatorCommandKind": OperatorCommandKind,
     "larry::DistanceEvent": DistanceEvent,
     "larry::HealthEvent": HealthEvent,
 }

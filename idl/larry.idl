@@ -26,7 +26,7 @@ module larry {
   };
 
   // Larry's state, streamed back while driving (iceoryx2 book: request-response page).
-  // Local frame: x forward from the start, y left; metres and m/s.
+  // Local frame: MAVLink LOCAL_NED without z (x north/forward, y east/right); m and m/s.
   struct State {
     Header header;
     float position[2];
@@ -51,6 +51,34 @@ module larry {
   struct Actuation {
     Header header;
     float acceleration[2];  // m/s^2, local frame
+  };
+
+  // One MAVLink v2 frame on a link service (docs/bridges.md). On UDP, data[0:length]
+  // is one datagram. header.stamp_ns: the sender's tick time; 0 when it came off UDP
+  // (the wire has no such field; MAVLink messages carry their own time_boot_ms).
+  struct MavlinkFrame {
+    Header header;
+    uint16 length;
+    octet data[280];  // MAVLink v2 maximum frame size, signed
+  };
+
+  enum OperatorCommandKind {
+    START_UP,
+    LEAVE_BASE,
+    TASK,
+    ABORT,
+    RETURN_TO_BASE,
+    UNLOAD_DONE,
+    CLEAR_FAULT
+  };
+
+  // An operator command (R-F-06), delivered on the bus once per command ID: the
+  // operator bridge acknowledges every copy and drops retransmissions.
+  struct OperatorCommand {
+    Header header;  // when the bridge received it
+    uint32 command_id;
+    OperatorCommandKind kind;
+    float target[2];  // TASK: the task location (local frame); else zero
   };
 
   // Events on the distance sensor's event service (event-driven-communication page).

@@ -1,0 +1,156 @@
+<?xml version="1.0"?>
+<!--
+  Larry's MAVLink dialect: the bridges' wire format (docs/bridges.md, about-larry.md R-I-01).
+  Regenerate the Python code (src/larry/mavlink/dialect.py) with:
+    uv run python -m larry.mavlink.gen
+
+  Three parts:
+  1. minimal.xml (included, from pymavlink): HEARTBEAT.
+  2. A wire-identical copy of the few common.xml messages we use. We copy them
+     instead of including common.xml, because a dialect that includes common
+     generates a 1.8 MB Python module. tests/test_mavlink.py checks that every
+     copied message has the same id, fields, types and CRC extra as pymavlink's
+     common dialect, so a common-speaking peer understands them.
+  3. Larry's own entries: commands (MAV_CMD 41000-41099), phases, LARRY_STATUS
+     (message id 41000). Both ranges are unused in pymavlink's all.xml (2.4.50).
+-->
+<mavlink>
+  <include>minimal.xml</include>
+  <version>3</version>
+  <dialect>41</dialect>
+  <enums>
+    <!-- Subset of common.xml MAV_RESULT (same values). -->
+    <enum name="MAV_RESULT">
+      <entry value="0" name="MAV_RESULT_ACCEPTED"><description>Command is valid and was executed.</description></entry>
+      <entry value="1" name="MAV_RESULT_TEMPORARILY_REJECTED"><description>Command is valid, but cannot be executed now; retry later.</description></entry>
+      <entry value="2" name="MAV_RESULT_DENIED"><description>Command is invalid; retrying will not help.</description></entry>
+      <entry value="3" name="MAV_RESULT_UNSUPPORTED"><description>Command is not supported.</description></entry>
+      <entry value="4" name="MAV_RESULT_FAILED"><description>Command is valid, but execution failed.</description></entry>
+    </enum>
+    <!-- Subset of common.xml MAV_FRAME (same value). -->
+    <enum name="MAV_FRAME">
+      <entry value="1" name="MAV_FRAME_LOCAL_NED"><description>NED local tangent frame (x: North, y: East, z: Down) with origin fixed relative to earth.</description></entry>
+    </enum>
+    <!-- Subset of common.xml POSITION_TARGET_TYPEMASK (same values). -->
+    <enum name="POSITION_TARGET_TYPEMASK" bitmask="true">
+      <entry value="1" name="POSITION_TARGET_TYPEMASK_X_IGNORE"><description>Ignore position x</description></entry>
+      <entry value="2" name="POSITION_TARGET_TYPEMASK_Y_IGNORE"><description>Ignore position y</description></entry>
+      <entry value="4" name="POSITION_TARGET_TYPEMASK_Z_IGNORE"><description>Ignore position z</description></entry>
+      <entry value="8" name="POSITION_TARGET_TYPEMASK_VX_IGNORE"><description>Ignore velocity x</description></entry>
+      <entry value="16" name="POSITION_TARGET_TYPEMASK_VY_IGNORE"><description>Ignore velocity y</description></entry>
+      <entry value="32" name="POSITION_TARGET_TYPEMASK_VZ_IGNORE"><description>Ignore velocity z</description></entry>
+      <entry value="64" name="POSITION_TARGET_TYPEMASK_AX_IGNORE"><description>Ignore acceleration x</description></entry>
+      <entry value="128" name="POSITION_TARGET_TYPEMASK_AY_IGNORE"><description>Ignore acceleration y</description></entry>
+      <entry value="256" name="POSITION_TARGET_TYPEMASK_AZ_IGNORE"><description>Ignore acceleration z</description></entry>
+      <entry value="1024" name="POSITION_TARGET_TYPEMASK_YAW_IGNORE"><description>Ignore yaw</description></entry>
+      <entry value="2048" name="POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE"><description>Ignore yaw rate</description></entry>
+    </enum>
+    <!-- Larry's commands, sent as COMMAND_LONG. Every one carries a command ID in
+         param1 (an integer below 2^24, exact in a float); COMMAND_ACK echoes it in
+         result_param2. The sender retries (confirmation = 1, 2, ...) until acknowledged. -->
+    <enum name="MAV_CMD">
+      <entry value="41000" name="LARRY_CMD_START_UP"><description>Operator: idle at base -> ready.</description>
+        <param index="1" label="Command ID">Command ID, echoed in COMMAND_ACK.result_param2.</param></entry>
+      <entry value="41001" name="LARRY_CMD_LEAVE_BASE"><description>Operator: ready -> leave base.</description>
+        <param index="1" label="Command ID">Command ID.</param></entry>
+      <entry value="41002" name="LARRY_CMD_TASK"><description>Operator: the task location (local frame).</description>
+        <param index="1" label="Command ID">Command ID.</param>
+        <param index="5" label="X" units="m">Task location x (north).</param>
+        <param index="6" label="Y" units="m">Task location y (east).</param></entry>
+      <entry value="41003" name="LARRY_CMD_ABORT"><description>Operator: abort the task.</description>
+        <param index="1" label="Command ID">Command ID.</param></entry>
+      <entry value="41004" name="LARRY_CMD_RETURN_TO_BASE"><description>Operator: return to base.</description>
+        <param index="1" label="Command ID">Command ID.</param></entry>
+      <entry value="41005" name="LARRY_CMD_UNLOAD_DONE"><description>Operator: unloading is done.</description>
+        <param index="1" label="Command ID">Command ID.</param></entry>
+      <entry value="41006" name="LARRY_CMD_CLEAR_FAULT"><description>Operator: clear the fault that caused a controlled stop.</description>
+        <param index="1" label="Command ID">Command ID.</param></entry>
+      <entry value="41050" name="LARRY_CMD_EMERGENCY_BRAKE"><description>Mission unit -> control unit: brake now (R-F-04).</description>
+        <param index="1" label="Command ID">Command ID.</param>
+        <param index="2" label="Distance" units="m">The distance reading that triggered it.</param></entry>
+    </enum>
+    <!-- about-larry.md section 2. -->
+    <enum name="LARRY_PHASE">
+      <entry value="0" name="LARRY_PHASE_IDLE_AT_BASE"/>
+      <entry value="1" name="LARRY_PHASE_READY"/>
+      <entry value="2" name="LARRY_PHASE_LEAVE_BASE"/>
+      <entry value="3" name="LARRY_PHASE_DRIVE_TO_TASK"/>
+      <entry value="4" name="LARRY_PHASE_PARK_AND_UNLOAD"/>
+      <entry value="5" name="LARRY_PHASE_RETURN_TO_BASE"/>
+      <entry value="6" name="LARRY_PHASE_CONTROLLED_STOP"/>
+      <entry value="255" name="LARRY_PHASE_UNKNOWN"><description>No state machine yet (step 5).</description></entry>
+    </enum>
+    <enum name="LARRY_HEALTH" bitmask="true">
+      <entry value="1" name="LARRY_HEALTH_OBSTACLE_TOO_CLOSE"/>
+      <entry value="2" name="LARRY_HEALTH_BRAKE_ENGAGED"/>
+      <entry value="4" name="LARRY_HEALTH_CONTROL_UNIT_LINK_LOST"/>
+      <entry value="8" name="LARRY_HEALTH_BATTERY_LOW"/>
+    </enum>
+  </enums>
+  <messages>
+    <!-- Copied from common.xml (wire-identical; checked by tests/test_mavlink.py). -->
+    <message id="32" name="LOCAL_POSITION_NED">
+      <description>The filtered local position. Larry: the control unit's state estimate.</description>
+      <field type="uint32_t" name="time_boot_ms" units="ms">Timestamp (time since system boot).</field>
+      <field type="float" name="x" units="m">X Position</field>
+      <field type="float" name="y" units="m">Y Position</field>
+      <field type="float" name="z" units="m">Z Position</field>
+      <field type="float" name="vx" units="m/s">X Speed</field>
+      <field type="float" name="vy" units="m/s">Y Speed</field>
+      <field type="float" name="vz" units="m/s">Z Speed</field>
+    </message>
+    <message id="76" name="COMMAND_LONG">
+      <description>Send a command with up to seven parameters.</description>
+      <field type="uint8_t" name="target_system">System which should execute the command</field>
+      <field type="uint8_t" name="target_component">Component which should execute the command, 0 for all components</field>
+      <field type="uint16_t" name="command" enum="MAV_CMD">Command ID (of command to send).</field>
+      <field type="uint8_t" name="confirmation">0: First transmission of this command. 1-255: Confirmation transmissions</field>
+      <field type="float" name="param1">Parameter 1 (for the specific command).</field>
+      <field type="float" name="param2">Parameter 2 (for the specific command).</field>
+      <field type="float" name="param3">Parameter 3 (for the specific command).</field>
+      <field type="float" name="param4">Parameter 4 (for the specific command).</field>
+      <field type="float" name="param5">Parameter 5 (for the specific command).</field>
+      <field type="float" name="param6">Parameter 6 (for the specific command).</field>
+      <field type="float" name="param7">Parameter 7 (for the specific command).</field>
+    </message>
+    <message id="77" name="COMMAND_ACK">
+      <description>Report status of a command.</description>
+      <field type="uint16_t" name="command" enum="MAV_CMD">Command ID (of acknowledged command).</field>
+      <field type="uint8_t" name="result" enum="MAV_RESULT">Result of command.</field>
+      <extensions/>
+      <field type="uint8_t" name="progress">Progress percentage, or 255 if unknown.</field>
+      <field type="int32_t" name="result_param2">Additional parameter of the result. Larry: the command ID.</field>
+      <field type="uint8_t" name="target_system">System which requested the command to be executed</field>
+      <field type="uint8_t" name="target_component">Component which requested the command to be executed</field>
+    </message>
+    <message id="84" name="SET_POSITION_TARGET_LOCAL_NED">
+      <description>Sets a desired vehicle position, velocity or acceleration in a local NED frame. Larry: guidance (a velocity setpoint).</description>
+      <field type="uint32_t" name="time_boot_ms" units="ms">Timestamp (time since system boot).</field>
+      <field type="uint8_t" name="target_system">System ID</field>
+      <field type="uint8_t" name="target_component">Component ID</field>
+      <field type="uint8_t" name="coordinate_frame" enum="MAV_FRAME">Valid options are: MAV_FRAME_LOCAL_NED = 1</field>
+      <field type="uint16_t" name="type_mask" enum="POSITION_TARGET_TYPEMASK">Bitmap to indicate which dimensions should be ignored by the vehicle.</field>
+      <field type="float" name="x" units="m">X Position in NED frame</field>
+      <field type="float" name="y" units="m">Y Position in NED frame</field>
+      <field type="float" name="z" units="m">Z Position in NED frame</field>
+      <field type="float" name="vx" units="m/s">X velocity in NED frame</field>
+      <field type="float" name="vy" units="m/s">Y velocity in NED frame</field>
+      <field type="float" name="vz" units="m/s">Z velocity in NED frame</field>
+      <field type="float" name="afx" units="m/s/s">X acceleration or force in NED frame</field>
+      <field type="float" name="afy" units="m/s/s">Y acceleration or force in NED frame</field>
+      <field type="float" name="afz" units="m/s/s">Z acceleration or force in NED frame</field>
+      <field type="float" name="yaw" units="rad">yaw setpoint</field>
+      <field type="float" name="yaw_rate" units="rad/s">yaw rate setpoint</field>
+    </message>
+    <!-- Larry's own. -->
+    <message id="41000" name="LARRY_STATUS">
+      <description>Mission-unit telemetry to the operator (R-F-07), latest-value at 1 Hz. Vehicle state goes as LOCAL_POSITION_NED.</description>
+      <field type="uint32_t" name="time_boot_ms" units="ms">Timestamp (mission-unit time).</field>
+      <field type="uint32_t" name="last_command_id">ID of the last operator command the mission unit accepted (0: none).</field>
+      <field type="float" name="task_progress">Task progress in [0, 1]; NaN if there is no task.</field>
+      <field type="float" name="obstacle_distance" units="m">Distance to the nearest obstacle; NaN if unknown.</field>
+      <field type="uint8_t" name="phase" enum="LARRY_PHASE">Current phase.</field>
+      <field type="uint8_t" name="health" enum="LARRY_HEALTH" display="bitmask">Health flags.</field>
+    </message>
+  </messages>
+</mavlink>
