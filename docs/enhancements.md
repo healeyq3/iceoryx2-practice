@@ -36,11 +36,11 @@ A view costs the same for any size. A copy costs time proportional to size × re
 
 **Now.** Ports support streams and events only.
 
-**Trigger.** The autopilot client/server (tutorial request-response page) or the global config (tutorial blackboard page) moves onto `larry.runtime`.
+**Trigger.** A node needs the autopilot pattern (iceoryx2 book: request-response page) or the global config (blackboard page).
 
 ### E-11 Service settings in the graph
 
-**Now.** The process that creates an iceoryx2 service fixes its settings (subscriber buffer size, history, overflow). A later process may only *require* up to them. `IoxTransport` opens with what the port needs and creates with `MAX_DEPTH`. So larry nodes work together in any start order. But a foreign program (for example `larry.tutorial.brakes`) that creates the service first with default settings makes a later larry reader with `depth=3` fail (clear error).
+**Now.** The process that creates an iceoryx2 service fixes its settings (subscriber buffer size, history, overflow). A later process may only *require* up to them. `IoxTransport` opens with what the port needs and creates with `MAX_DEPTH`. So larry nodes work together in any start order. But a foreign program (any iceoryx2 program outside larry) that creates the service first with default settings makes a later larry reader with `depth=3` fail (clear error).
 
 **Proposal.** Declare service settings in the graph (`Stream(Distance, max_depth=..., history=...)`). Every transport creates every service with the same settings, whatever the start order.
 
@@ -58,16 +58,6 @@ A view costs the same for any size. A copy costs time proportional to size × re
 - Relax R-N-02.
 
 **Trigger.** Step 5 (cross-process lockstep) design.
-
-## Tutorial programs (`larry.tutorial`)
-
-### E-05 `health_listener` ignores Ctrl+C
-
-`listener.blocking_wait()` does not check for termination requests (iceoryx2 0.10.1 `port/listener.rs`). Use `timed_wait` in a loop, or move the program onto `larry.runtime`.
-
-### E-06 `client.py` output
-
-It prints the `Response` object, not its payload. Use `response.payload().contents`.
 
 ## Messages
 

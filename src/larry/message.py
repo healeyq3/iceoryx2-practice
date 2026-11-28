@@ -1,5 +1,5 @@
 """Base class of every payload. The payload classes themselves are generated
-from idl/larry.idl into larry._messages (see docs/idl.md)."""
+from idl/larry.idl into larry.messages (see docs/idl.md)."""
 
 import ctypes
 from typing import Any

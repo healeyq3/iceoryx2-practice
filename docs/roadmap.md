@@ -4,11 +4,12 @@ Deferred work with no fixed step: `enhancements.md`.
 
 | Step | Work | Status |
 |---|---|---|
-| 0 | Tutorial programs run (`larry.tutorial`). Package layout. iceoryx2 stubs. | done |
+| 0 | Tutorial programs run. Package layout. iceoryx2 stubs. (Tutorial code removed after step 3; see git history at `4d07163`.) | done |
 | 1 | Clocks (`larry.clock`): injected time, fixed-rate schedule, shutdown. | done |
 | 2 | Ports, runners, transports (in-memory, iceoryx2, ZeroMQ with end-of-tick markers). | done |
 | 3b | Graph spec (`larry.graph`, `larry.system`): nodes declare port names and types; the graph wires ports to services and checks the system. `Graph.replace` swaps a node for an adapter. Typed events (IntEnum). | done |
 | 3a | Message IDL: compare an OMG IDL subset with FlatBuffers on the real messages; generate `messages.py`. MAVLink XML is a third IDL (`pymavlink`). | done (`docs/idl.md`, `larry.idl`) |
+| 3c | Configuration (`docs/config.md`): TOML base + overlays, node registry, check → artifact → run pipeline. Tutorial code removed. `step` parameters positional-only. | done |
 | 4 | The outside world: fake control unit + sim world (dynamics, sensor-pipeline outputs), fake operator (`src/fakes/`); MAVLink bridges (operator link with ack + retry). Free-running first. | next |
 | 5 | Mission logic: state machine (phases, authority handover), straight-line planner and trajectory, obstacle fusion, battery low → return to base. Likely needs E-03. | |
 | 6 | Lockstep across processes and computers: external runner; end-of-tick markers over iceoryx2 (inside the MU) and MAVLink (outside). Decide E-04. | |

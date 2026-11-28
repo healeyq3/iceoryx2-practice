@@ -1,4 +1,4 @@
-"""Ultrasonic sensor node (tutorial: publish-subscribe + event-driven pages).
+"""Ultrasonic sensor node (iceoryx2 book: publish-subscribe + event-driven pages).
 
 Publishes a Distance every tick on port `distance`, and signals
 OBSTACLE_TOO_CLOSE on port `alarms` when the reading is below threshold.
@@ -15,6 +15,7 @@ from typing import Annotated
 from larry.clock import NS_PER_S, Time
 from larry.messages import Distance, DistanceEvent
 from larry.ports import EventOut, StreamOut
+from larry.registry import register
 
 START_M = 20.0
 APPROACH_M_PER_S = 2.0
@@ -42,6 +43,7 @@ def measure(elapsed: Time, seed: int) -> float:
     return true_m + rng.gauss(0.0, NOISE_M)
 
 
+@register("sensor.ultrasonic.scripted")
 @dataclass(frozen=True)
 class UltrasonicSensor:
     seed: int = 0
@@ -53,8 +55,7 @@ class UltrasonicSensor:
     def init(self) -> State:
         return None
 
-    def step(self, state: State, inputs: Inputs, t: Time) -> tuple[State, Outputs]:
-        del inputs
+    def step(self, state: State, _inputs: Inputs, t: Time, /) -> tuple[State, Outputs]:
         start = t if state is None else state
         d = measure(t - start, self.seed)
         alarms = (DistanceEvent.OBSTACLE_TOO_CLOSE,) if d < self.threshold_m else ()

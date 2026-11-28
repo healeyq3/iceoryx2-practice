@@ -13,7 +13,9 @@ from typing import Annotated, Any
 import iceoryx2 as iox2
 import pytest
 
-from larry import system
+from pathlib import Path
+
+from larry.config import load
 from larry.clock import NS_PER_S, ManualClock
 from larry.messages import Distance, DistanceEvent
 from larry.ports import EventIn, EventOut, StreamIn, StreamOut, Transport, input_ports
@@ -23,6 +25,7 @@ from larry.transports.memory import Bus
 from larry.transports.zeromq import Network
 
 PERIOD = NS_PER_S // 10
+BASE = Path(__file__).resolve().parents[1] / "configs" / "larry.toml"
 _unique = itertools.count()
 
 
@@ -45,7 +48,7 @@ TRANSPORTS = {"memory": memory_transports, "iceoryx2": iox_transports, "zmq": zm
 
 
 def lockstep_trace(make: Any, ticks: int = 100, seed: int = 0) -> list[TickRecord]:
-    instances = system.graph(seed=seed).instances
+    instances = load(BASE, override={"nodes": {"ultrasonic_sensor": {"params": {"seed": seed}}}}).graph.instances
     trace: list[TickRecord] = []
     run_lockstep([(i, make(i.name)) for i in instances], ManualClock(), PERIOD, ticks, on_tick=trace.append)
     return trace
@@ -153,7 +156,7 @@ def test_port_declaration_errors_are_caught() -> None:
 
 def test_run_node_free_running_on_manual_clock() -> None:
     trace: list[TickRecord] = []
-    sensor = system.graph().instance("ultrasonic_sensor")
+    sensor = load(BASE).graph.instance("ultrasonic_sensor")
     run_node(sensor, memory_transports()("s"), ManualClock(), PERIOD, max_ticks=10, on_tick=trace.append)
     assert [r.t for r in trace] == [k * PERIOD for k in range(10)]
 

@@ -1,6 +1,6 @@
 """iceoryx2 transport: zero-copy shared memory between processes on one host.
 
-The only module (with larry.tutorial) that imports iceoryx2. Maps larry.ports
+The only module that imports iceoryx2. Maps larry.ports
 semantics onto iceoryx2:
 - Stream  -> publish-subscribe. Subscriber buffer = StreamIn.depth, with safe
   overflow (oldest dropped). Readers copy each sample out of shared memory, so
@@ -18,7 +18,7 @@ from typing import Any
 
 import iceoryx2 as iox2
 
-from larry.messages import Message
+from larry.message import Message
 from larry.ports import MAX_DEPTH, EventIn, EventOut, StreamIn, StreamOut
 
 

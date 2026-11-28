@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from larry import _messages
+from larry import messages
 from larry.idl import DEFAULT_OUTPUT, DEFAULT_SOURCE, IdlError, generate_python, layouts, parse, schema_hashes
 from larry.message import Message
 
@@ -16,7 +16,7 @@ def test_generated_messages_are_fresh() -> None:
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("cls", list(_messages.REGISTRY.values()), ids=lambda c: c.__name__)
+@pytest.mark.parametrize("cls", list(messages.REGISTRY.values()), ids=lambda c: c.__name__)
 def test_generator_layout_matches_ctypes(cls: type[Message]) -> None:
     # The generator computes layout from C rules without ctypes. A second
     # language must match these same numbers.
@@ -29,7 +29,7 @@ def test_generator_layout_matches_ctypes(cls: type[Message]) -> None:
 def test_type_name_is_idl_scoped_name() -> None:
     from iceoryx2.type_name import get_type_name
 
-    assert get_type_name(_messages.Distance) == "larry::Distance"  # what iceoryx2 matches on
+    assert get_type_name(messages.Distance) == "larry::Distance"  # what iceoryx2 matches on
 
 
 def src(body: str) -> str:
@@ -145,4 +145,4 @@ def test_hash_covers_nested_types() -> None:
 
 
 def test_source_paths() -> None:
-    assert DEFAULT_SOURCE.name == "larry.idl" and DEFAULT_OUTPUT.name == "_messages.py"
+    assert DEFAULT_SOURCE.name == "larry.idl" and DEFAULT_OUTPUT.name == "messages.py"

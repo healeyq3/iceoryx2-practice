@@ -1,6 +1,6 @@
-"""Emergency brake node (tutorial: event-driven-communication page).
+"""Emergency brake node (iceoryx2 book: event-driven-communication page).
 
-On OBSTACLE_TOO_CLOSE (port `alarms`), look at the last few distance samples (tutorial:
+On OBSTACLE_TOO_CLOSE (port `alarms`), look at the last few distance samples (iceoryx2 book:
 `perform_break(last_samples)`) and latch the brake if any is below threshold.
 Emits one BrakeCommand when it engages; later the control-unit bridge forwards
 it (R-F-04). Releasing the brake is out of scope for now.
@@ -12,6 +12,7 @@ from typing import Annotated
 from larry.clock import Time
 from larry.messages import BrakeCommand, Distance, DistanceEvent
 from larry.ports import EventIn, StreamIn, StreamOut
+from larry.registry import register
 
 LAST_SAMPLES = 3
 
@@ -32,6 +33,7 @@ class State:
     engaged: bool = False
 
 
+@register("safety.emergency_brake")
 @dataclass(frozen=True)
 class EmergencyBrake:
     threshold_m: float = 5.0
@@ -42,8 +44,7 @@ class EmergencyBrake:
     def init(self) -> State:
         return State()
 
-    def step(self, state: State, inputs: Inputs, t: Time) -> tuple[State, Outputs]:
-        del t
+    def step(self, state: State, inputs: Inputs, _t: Time, /) -> tuple[State, Outputs]:
         if state.engaged or DistanceEvent.OBSTACLE_TOO_CLOSE not in inputs.alarms or not inputs.distance:
             return state, Outputs()
         nearest = min(d.distance_in_meters for d in inputs.distance[-LAST_SAMPLES:])

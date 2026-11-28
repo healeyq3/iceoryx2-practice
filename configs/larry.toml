@@ -1,0 +1,23 @@
+# Larry's base configuration: which nodes run, their parameters, and the wiring.
+# Check it (and write the deployable artifact) with:
+#   uv run python -m larry.config check configs/larry.toml -o build/larry.json
+# Overlays (configs/*.toml) change only what they name; see docs/config.md.
+
+[run]
+transport = "iceoryx2"   # iceoryx2 | zmq | memory (memory: lockstep only)
+period_ms = 100          # 10 Hz (R-N-01)
+
+[services]
+distance_to_obstacle = { stream = "larry::Distance" }
+distance_alarms      = { event  = "larry::DistanceEvent" }
+emergency_brake      = { stream = "larry::BrakeCommand" }
+
+[nodes.ultrasonic_sensor]
+kind   = "sensor.ultrasonic.scripted"
+params = { seed = 0, threshold_m = 5.0 }
+wiring = { distance = "distance_to_obstacle", alarms = "distance_alarms" }
+
+[nodes.emergency_brake]
+kind   = "safety.emergency_brake"
+params = { threshold_m = 5.0 }
+wiring = { distance = "distance_to_obstacle", alarms = "distance_alarms", brake = "emergency_brake" }

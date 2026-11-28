@@ -1,0 +1,3 @@
+# Overlay: run over ZeroMQ instead of iceoryx2.
+[run]
+transport = "zmq"

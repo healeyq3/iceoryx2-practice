@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Annotated, Any, Protocol, get_args, get_origin, get_type_hints
 
-from larry.messages import Message
+from larry.message import Message
 
 MAX_DEPTH = 64  # upper bound on StreamIn.depth (transports size buffers with it)
 

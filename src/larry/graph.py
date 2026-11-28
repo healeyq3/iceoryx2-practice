@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any
 
-from larry.messages import Message
+from larry.message import Message
 from larry.ports import EventIn, EventOut, InPort, OutPort, Port, StreamIn, StreamOut, input_ports, output_ports
 from larry.node import Node
 

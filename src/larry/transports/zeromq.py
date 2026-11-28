@@ -35,7 +35,7 @@ from typing import Any
 
 import zmq
 
-from larry.messages import Message
+from larry.message import Message
 from larry.ports import EventIn, EventOut, StreamIn, StreamOut
 
 _DATA, _END = b"D", b"E"

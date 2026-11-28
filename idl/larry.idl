@@ -3,18 +3,18 @@
 //   uv run python -m larry.idl
 module larry {
 
-  // Distance to the nearest obstacle (tutorial: publish-subscribe page).
+  // Distance to the nearest obstacle (iceoryx2 book: publish-subscribe page).
   struct Distance {
     double distance_in_meters;
     float some_other_property;
   };
 
-  // A goal position (tutorial: request-response page).
+  // A goal position (iceoryx2 book: request-response page).
   struct Position {
     float position[2];
   };
 
-  // Larry's state, streamed back while driving (tutorial: request-response page).
+  // Larry's state, streamed back while driving (iceoryx2 book: request-response page).
   struct State {
     float position[2];
     float speed[2];  // NOTE(quill): hmm..mean velocity?

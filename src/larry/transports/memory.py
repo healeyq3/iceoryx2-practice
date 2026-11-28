@@ -9,7 +9,7 @@ up as a difference between the two transports.
 from collections import defaultdict, deque
 from typing import Any
 
-from larry.messages import Message
+from larry.message import Message
 from larry.ports import EventIn, EventOut, StreamIn, StreamOut
 
 

@@ -5,7 +5,9 @@ from typing import Annotated
 
 import pytest
 
-from larry import system
+from pathlib import Path
+
+from larry.config import load
 from larry.clock import ManualClock, Time
 from larry.graph import Event, Graph, GraphError, Instance, Stream
 from larry.messages import BrakeCommand, Distance, DistanceEvent, HealthEvent, Position
@@ -15,16 +17,18 @@ from larry.ports import StreamOut
 from larry.runtime import TickRecord, run_lockstep
 from larry.transports.memory import Bus
 
+BASE = Path(__file__).resolve().parents[1] / "configs" / "larry.toml"
+SYSTEM = load(BASE).graph
 SENSOR = {"distance": "distance_to_obstacle", "alarms": "distance_alarms"}
 BRAKE = {**SENSOR, "brake": "emergency_brake"}
 
 
 def build(services: dict[str, Stream | Event] | None = None, *instances: Instance) -> Graph:
-    return Graph(services if services is not None else dict(system.SERVICES), instances)
+    return Graph(services if services is not None else dict(SYSTEM.services), instances)
 
 
 def test_system_graph_is_valid() -> None:
-    g = system.graph()
+    g = SYSTEM
     assert [i.name for i in g.instances] == ["ultrasonic_sensor", "emergency_brake"]
     assert g.instance("emergency_brake").inputs["distance"].service == "distance_to_obstacle"
 
@@ -50,13 +54,13 @@ def test_stream_port_on_event_service() -> None:
 
 
 def test_payload_type_mismatch() -> None:
-    services = {**system.SERVICES, "distance_to_obstacle": Stream(Position)}
+    services = {**SYSTEM.services, "distance_to_obstacle": Stream(Position)}
     with pytest.raises(GraphError, match="port type Distance != service 'distance_to_obstacle' type Position"):
         build(services, Instance(UltrasonicSensor(), SENSOR))
 
 
 def test_event_enum_mismatch() -> None:
-    services = {**system.SERVICES, "distance_alarms": Event(HealthEvent)}
+    services = {**SYSTEM.services, "distance_alarms": Event(HealthEvent)}
     with pytest.raises(GraphError, match="port type DistanceEvent != service 'distance_alarms' type HealthEvent"):
         build(services, Instance(UltrasonicSensor(), SENSOR))
 
@@ -100,14 +104,13 @@ class WallAtTwoMeters:
     def init(self) -> None:
         return None
 
-    def step(self, state: None, inputs: object, t: Time) -> tuple[None, object]:
-        del inputs, t
+    def step(self, state: None, _inputs: object, _t: Time, /) -> tuple[None, object]:
         out = UltrasonicSensor().outputs
         return state, out(distance=(Distance(2.0, 0.0),), alarms=(DistanceEvent.OBSTACLE_TOO_CLOSE,))
 
 
 def test_replace_swaps_node_without_touching_others() -> None:
-    g = system.graph().replace("ultrasonic_sensor", Instance(WallAtTwoMeters(), SENSOR))
+    g = SYSTEM.replace("ultrasonic_sensor", Instance(WallAtTwoMeters(), SENSOR))
     bus = Bus()
     trace: list[TickRecord] = []
     run_lockstep([(i, bus.transport(i.name)) for i in g.instances], ManualClock(), 10**8, 3, on_tick=trace.append)
@@ -121,4 +124,4 @@ def test_replacement_is_validated() -> None:
         outputs: type = field(default=_Outputs, init=False, repr=False)
 
     with pytest.raises(GraphError, match="stream port wired to event service"):
-        system.graph().replace("ultrasonic_sensor", Instance(Bad(), SENSOR))
+        SYSTEM.replace("ultrasonic_sensor", Instance(Bad(), SENSOR))
