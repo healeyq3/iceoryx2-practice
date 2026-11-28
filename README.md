@@ -17,15 +17,14 @@ from the command line.
 The same node code runs in every mode; only the runner, clock, and transport change.
 
 ```sh
-# one process per node, real time, iceoryx2 shared memory (two terminals):
+# one process per node, real time (two terminals). --transport iceoryx2 (default) | zmq
 uv run python -m larry.run node emergency_brake
 uv run python -m larry.run node ultrasonic_sensor
 
 # all nodes in one process, lockstep, simulated time (runs instantly):
-uv run python -m larry.run lockstep --transport memory
-uv run python -m larry.run lockstep --transport iceoryx2
+uv run python -m larry.run lockstep --transport memory     # or: iceoryx2, zmq
 
-uv run pytest          # includes: both transports give identical lockstep traces
+uv run pytest          # includes: every transport gives the same lockstep trace
 ```
 
-Layout: `larry.clock` (time) · `larry.ports` (what nodes need) · `larry.transports` (in-memory, iceoryx2) · `larry.runtime` (runners) · `larry.nodes` (step functions). Design notes: `docs/`.
+Layout: `larry.clock` (time) · `larry.ports` (what nodes need) · `larry.transports` (in-memory, iceoryx2, ZeroMQ) · `larry.runtime` (runners) · `larry.nodes` (step functions). Design notes: `docs/`.

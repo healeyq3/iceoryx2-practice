@@ -16,7 +16,7 @@ per-tick record (what the step saw and produced; to-toss.md "log tick inputs").
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, fields
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from larry.clock import Clock, Duration, Periodic, Shutdown, Time
 from larry.ports import (
@@ -49,6 +49,19 @@ class Node[S, I, O](Protocol):
     def step(self, state: S, inputs: I, t: Time) -> tuple[S, O]: ...
 
 
+@runtime_checkable
+class TickSync(Protocol):
+    """Optional transport capability, for transports that deliver asynchronously
+    (e.g. ZMQ). In-memory and iceoryx2 deliver synchronously and do not need it.
+
+    - `ready()`: block until all connections are up (no late-joiner loss).
+    - `end_tick()`: mark "this node's outputs for the current tick are complete".
+    """
+
+    def ready(self) -> None: ...
+    def end_tick(self) -> None: ...
+
+
 @dataclass(frozen=True)
 class TickRecord:
     """Exactly what one node saw and produced at one tick."""
@@ -68,6 +81,7 @@ class Wired[S, I, O]:
 
     def __init__(self, node: Node[S, I, O], transport: Transport) -> None:
         self.node = node
+        self._sync = transport if isinstance(transport, TickSync) else None
         self._readers: dict[str, StreamReader[Any] | EventReader] = {}
         self._writers: dict[str, StreamWriter[Any] | EventWriter] = {}
         for name, port in input_ports(node.inputs).items():
@@ -91,6 +105,12 @@ class Wired[S, I, O]:
             writer = self._writers[f.name]
             for item in getattr(out, f.name):
                 writer.write(item)
+        if self._sync is not None:
+            self._sync.end_tick()
+
+    def ready(self) -> None:
+        if self._sync is not None:
+            self._sync.ready()
 
 
 def run_node[S, I, O](
@@ -105,6 +125,7 @@ def run_node[S, I, O](
 ) -> Periodic:
     """Free-running loop: read, step, write, sleep until the next tick."""
     wired = Wired(node, transport)
+    wired.ready()
     state = node.init()
     schedule = Periodic(clock, period)
     t, k = schedule.deadline, 0
@@ -133,6 +154,8 @@ def run_lockstep(
     the previous tick's outputs, independent of node order.
     """
     wired = [Wired(node, transport) for node, transport in nodes]
+    for w in wired:  # after all ports exist, so every writer knows its readers
+        w.ready()
     states = [w.node.init() for w in wired]
     t0 = clock.now()
     for k in range(ticks):

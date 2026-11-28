@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "iceoryx2>=0.10.1",
+    "pyzmq>=27.3.0",
 ]
 
 [build-system]

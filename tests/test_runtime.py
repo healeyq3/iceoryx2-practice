@@ -18,9 +18,10 @@ from larry.messages import Distance
 from larry.nodes.emergency_brake import EmergencyBrake
 from larry.nodes.ultrasonic_sensor import UltrasonicSensor
 from larry.ports import EventIn, EventOut, StreamIn, StreamOut, Transport, input_ports
-from larry.runtime import Node, TickRecord, run_lockstep, run_node
+from larry.runtime import Node, TickRecord, TickSync, run_lockstep, run_node
 from larry.transports.iox import IoxTransport
 from larry.transports.memory import Bus
+from larry.transports.zeromq import Network
 
 PERIOD = NS_PER_S // 10
 _unique = itertools.count()
@@ -36,7 +37,12 @@ def iox_transports() -> Any:
     return lambda name: IoxTransport(f"{name}_{next(_unique)}", iox2.ServiceType.Local)
 
 
-TRANSPORTS = {"memory": memory_transports, "iceoryx2": iox_transports}
+def zmq_transports() -> Any:
+    net = Network(lockstep=True)  # fresh temp dir of ipc:// endpoints per test
+    return lambda name: net.transport(name)
+
+
+TRANSPORTS = {"memory": memory_transports, "iceoryx2": iox_transports, "zmq": zmq_transports}
 
 
 def lockstep_trace(make: Any, ticks: int = 100, seed: int = 0) -> list[TickRecord]:
@@ -61,12 +67,13 @@ def test_lockstep_brakes_once_after_obstacle_gets_close(kind: str) -> None:
     assert 75 <= rec.k <= 78
 
 
-def test_transports_give_identical_traces() -> None:
-    a = lockstep_trace(TRANSPORTS["memory"]())
-    b = lockstep_trace(TRANSPORTS["iceoryx2"]())
-    assert len(a) == len(b) == 200
-    for ra, rb in zip(a, b):
-        assert ra == rb, f"diverged at k={ra.k} node={ra.node}"
+@pytest.mark.parametrize("kind", ["iceoryx2", "zmq"])
+def test_transports_give_identical_traces(kind: str) -> None:
+    reference = lockstep_trace(TRANSPORTS["memory"]())
+    other = lockstep_trace(TRANSPORTS[kind]())
+    assert len(reference) == len(other) == 200
+    for ra, rb in zip(reference, other):
+        assert ra == rb, f"{kind} diverged at k={ra.k} node={ra.node}"
 
 
 def test_lockstep_is_deterministic_and_seed_matters() -> None:
@@ -102,14 +109,26 @@ def test_stream_depth_drops_oldest_and_events_collapse(kind: str) -> None:
     writer = tx.stream_writer(StreamOut(SERVICE, Distance))
     notifier = tx.event_writer(EventOut(SERVICE))
 
+    # Step through ticks the way a lockstep runner does, so the same test covers
+    # synchronous (memory, iceoryx2) and asynchronous (zmq) transports.
+    def end_tick() -> None:
+        if isinstance(tx, TickSync):
+            tx.end_tick()
+
+    if isinstance(rx, TickSync):
+        rx.ready()
+    assert reader.take() == () and events.take() == ()  # tick 0: nothing yet
+
     for i in range(5):
         writer.write(Distance(float(i), 0.0))
     for e in (7, 3, 7, 7):
         notifier.write(e)
+    end_tick()
 
     assert [d.distance_in_meters for d in reader.take()] == [2.0, 3.0, 4.0]  # oldest dropped
-    assert reader.take() == ()
     assert events.take() == (3, 7)  # collapsed and sorted
+    end_tick()
+    assert reader.take() == ()
     assert events.take() == ()
 
 
@@ -138,3 +157,26 @@ def test_run_node_free_running_on_manual_clock() -> None:
     run_node(UltrasonicSensor(), memory_transports()("s"), ManualClock(), PERIOD, max_ticks=10, on_tick=trace.append)
     assert [r.t for r in trace] == [k * PERIOD for k in range(10)]
 
+
+
+def test_zmq_rejects_wrong_payload_type() -> None:
+    from larry.messages import Position
+
+    make = zmq_transports()
+    rx, tx = make("rx"), make("tx")
+    reader = rx.stream_reader(StreamIn("typed", Position))
+    writer = tx.stream_writer(StreamOut("typed", Distance))  # same service, other type
+    assert isinstance(tx, TickSync)
+    tx.ready()
+    reader.take()
+    writer.write(Distance(1.0, 2.0))
+    tx.end_tick()
+    with pytest.raises(TypeError, match="expected b'Position'"):
+        reader.take()
+
+
+def test_zmq_allows_one_writer_per_service() -> None:
+    make = zmq_transports()
+    make("a").stream_writer(StreamOut("solo", Distance))
+    with pytest.raises(RuntimeError, match="one bind per endpoint"):
+        make("b").stream_writer(StreamOut("solo", Distance))
