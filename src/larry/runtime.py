@@ -1,12 +1,8 @@
-"""Nodes and runners.
+"""Runners: they execute graph instances (larry.graph) on a transport.
 
-A node is a step function plus typed Inputs/Outputs dataclasses whose fields
-declare ports (larry.ports). The node never touches a transport or a clock:
-
-    (state', outputs) = node.step(state, inputs, t)
-
-Runners own everything else: the loop, the clock, the ports, shutdown, and the
-per-tick record (what the step saw and produced; to-toss.md "log tick inputs").
+A node is a step function (larry.node). Runners own everything else: the
+loop, the clock, the ports, shutdown, and the per-tick record (what the step
+saw and produced; to-toss.md "log tick inputs").
 
 - `run_node`: one node, free-running on its own clock. One per process.
 - `run_lockstep`: several nodes in one process, in lockstep (docs/lockstep.md):
@@ -16,37 +12,14 @@ per-tick record (what the step saw and produced; to-toss.md "log tick inputs").
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, fields
-from typing import Any, Protocol, runtime_checkable
+from enum import IntEnum
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from larry.clock import Clock, Duration, Periodic, Shutdown, Time
-from larry.ports import (
-    EventIn,
-    EventOut,
-    EventReader,
-    EventWriter,
-    StreamIn,
-    StreamOut,
-    StreamReader,
-    StreamWriter,
-    Transport,
-    input_ports,
-    output_ports,
-)
+from larry.ports import EventIn, EventOut, StreamIn, StreamOut, Transport
 
-
-class Node[S, I, O](Protocol):
-    """A step function with declared ports. Implementations should be stateless
-    objects: all mutable state goes in S and is passed through `step`."""
-
-    @property
-    def name(self) -> str: ...
-    @property
-    def inputs(self) -> type[I]: ...
-    @property
-    def outputs(self) -> type[O]: ...
-
-    def init(self) -> S: ...
-    def step(self, state: S, inputs: I, t: Time) -> tuple[S, O]: ...
+if TYPE_CHECKING:
+    from larry.graph import Instance
 
 
 @runtime_checkable
@@ -76,35 +49,38 @@ class TickRecord:
 type OnTick = Callable[[TickRecord], None]
 
 
-class Wired[S, I, O]:
-    """A node bound to a transport: reads Inputs from ports, writes Outputs to ports."""
+class Wired:
+    """A graph instance bound to a transport: reads Inputs, writes Outputs.
 
-    def __init__(self, node: Node[S, I, O], transport: Transport) -> None:
-        self.node = node
+    Event ids cross the transport as ints and become the port's IntEnum here.
+    """
+
+    def __init__(self, instance: "Instance", transport: Transport) -> None:
+        self.node = instance.node
         self._sync = transport if isinstance(transport, TickSync) else None
-        self._readers: dict[str, StreamReader[Any] | EventReader] = {}
-        self._writers: dict[str, StreamWriter[Any] | EventWriter] = {}
-        for name, port in input_ports(node.inputs).items():
+        self._readers: dict[str, Callable[[], tuple[Any, ...]]] = {}
+        self._writers: dict[str, Callable[[Any], None]] = {}
+        for name, port in instance.inputs.items():
             match port:
                 case StreamIn():
-                    self._readers[name] = transport.stream_reader(port)
+                    self._readers[name] = transport.stream_reader(port).take
                 case EventIn():
-                    self._readers[name] = transport.event_reader(port)
-        for name, port in output_ports(node.outputs).items():
+                    self._readers[name] = _typed_events(transport.event_reader(port).take, port.type)
+        for name, port in instance.outputs.items():
             match port:
                 case StreamOut():
-                    self._writers[name] = transport.stream_writer(port)
+                    self._writers[name] = transport.stream_writer(port).write
                 case EventOut():
-                    self._writers[name] = transport.event_writer(port)
+                    self._writers[name] = _int_events(transport.event_writer(port).write)
 
-    def read(self) -> I:
-        return self.node.inputs(**{name: r.take() for name, r in self._readers.items()})
+    def read(self) -> Any:
+        return self.node.inputs(**{name: take() for name, take in self._readers.items()})
 
-    def write(self, out: O) -> None:
-        for f in fields(out):  # pyright: ignore[reportArgumentType]  # O is a dataclass (checked by output_ports)
-            writer = self._writers[f.name]
+    def write(self, out: Any) -> None:
+        for f in fields(out):
+            write = self._writers[f.name]
             for item in getattr(out, f.name):
-                writer.write(item)
+                write(item)
         if self._sync is not None:
             self._sync.end_tick()
 
@@ -113,8 +89,16 @@ class Wired[S, I, O]:
             self._sync.ready()
 
 
-def run_node[S, I, O](
-    node: Node[S, I, O],
+def _typed_events(take: Callable[[], tuple[int, ...]], enum: type[IntEnum]) -> Callable[[], tuple[IntEnum, ...]]:
+    return lambda: tuple(enum(i) for i in take())
+
+
+def _int_events(write: Callable[[int], None]) -> Callable[[IntEnum], None]:
+    return lambda e: write(int(e))
+
+
+def run_node(
+    instance: "Instance",
     transport: Transport,
     clock: Clock,
     period: Duration,
@@ -124,7 +108,8 @@ def run_node[S, I, O](
     on_tick: OnTick | None = None,
 ) -> Periodic:
     """Free-running loop: read, step, write, sleep until the next tick."""
-    wired = Wired(node, transport)
+    node = instance.node
+    wired = Wired(instance, transport)
     wired.ready()
     state = node.init()
     schedule = Periodic(clock, period)
@@ -141,7 +126,7 @@ def run_node[S, I, O](
 
 
 def run_lockstep(
-    nodes: Iterable[tuple[Node[Any, Any, Any], Transport]],
+    instances: Iterable[tuple["Instance", Transport]],
     clock: Clock,
     period: Duration,
     ticks: int,
@@ -153,7 +138,7 @@ def run_lockstep(
     Reading everything before anyone writes is what makes each node see exactly
     the previous tick's outputs, independent of node order.
     """
-    wired = [Wired(node, transport) for node, transport in nodes]
+    wired = [Wired(instance, transport) for instance, transport in instances]
     for w in wired:  # after all ports exist, so every writer knows its readers
         w.ready()
     states = [w.node.init() for w in wired]

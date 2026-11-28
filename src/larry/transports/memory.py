@@ -7,6 +7,7 @@ up as a difference between the two transports.
 """
 
 from collections import defaultdict, deque
+from typing import Any
 
 from larry.messages import Message
 from larry.ports import EventIn, EventOut, StreamIn, StreamOut
@@ -86,10 +87,10 @@ class MemoryTransport:
     def stream_writer[T: Message](self, port: StreamOut[T]) -> _StreamWriter[T]:
         return _StreamWriter(self._bus.stream_queues(port.service, port.type))
 
-    def event_reader(self, port: EventIn) -> _EventReader:
+    def event_reader(self, port: EventIn[Any]) -> _EventReader:
         pending: set[int] = set()
         self._bus.event_sets(port.service).append(pending)
         return _EventReader(pending)
 
-    def event_writer(self, port: EventOut) -> _EventWriter:
+    def event_writer(self, port: EventOut[Any]) -> _EventWriter:
         return _EventWriter(self._bus.event_sets(port.service))

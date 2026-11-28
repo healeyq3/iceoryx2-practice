@@ -13,17 +13,12 @@ import argparse
 from collections.abc import Callable
 from typing import Any
 
+from larry import system
 from larry.clock import NS_PER_S, ManualClock, MonotonicClock, Shutdown
-from larry.nodes.emergency_brake import EmergencyBrake
-from larry.nodes.ultrasonic_sensor import UltrasonicSensor
 from larry.ports import Transport
-from larry.runtime import Node, TickRecord, run_lockstep, run_node
+from larry.runtime import TickRecord, run_lockstep, run_node
 
 PERIOD = NS_PER_S // 10  # 10 Hz (R-N-01)
-
-NODES: dict[str, Node[Any, Any, Any]] = {
-    n.name: n for n in (UltrasonicSensor(), EmergencyBrake())
-}
 
 
 def print_record(r: TickRecord, t0: int = 0) -> None:
@@ -65,7 +60,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run Larry's nodes.")
     sub = parser.add_subparsers(dest="mode", required=True)
     p_node = sub.add_parser("node", help="one node, real time, iceoryx2 IPC")
-    p_node.add_argument("name", choices=sorted(NODES))
+    p_node.add_argument("name", choices=sorted(i.name for i in system.graph().instances))
     p_node.add_argument("--transport", choices=["iceoryx2", "zmq"], default="iceoryx2")
     p_lock = sub.add_parser("lockstep", help="all nodes, one process, simulated time")
     p_lock.add_argument("--transport", choices=["memory", "iceoryx2", "zmq"], default="memory")
@@ -73,18 +68,17 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.mode == "node":
-        node = NODES[args.name]
+        instance = system.graph().instance(args.name)
         shutdown = Shutdown().install()
         clock = MonotonicClock(shutdown)
         t0 = clock.now()
-        schedule = run_node(
-            node, process_transport(args.transport, node.name), clock, PERIOD, shutdown, on_tick=lambda r: print_record(r, t0)
-        )
+        transport = process_transport(args.transport, instance.name)
+        schedule = run_node(instance, transport, clock, PERIOD, shutdown, on_tick=lambda r: print_record(r, t0))
         print(f"exit: {schedule.late} late, {schedule.missed} missed")
     else:
         make = lockstep_transports(args.transport)
-        nodes = [(n, make(n.name)) for n in NODES.values()]
-        run_lockstep(nodes, ManualClock(), PERIOD, args.ticks, on_tick=print_record)
+        instances = [(i, make(i.name)) for i in system.graph().instances]
+        run_lockstep(instances, ManualClock(), PERIOD, args.ticks, on_tick=print_record)
 
 
 if __name__ == "__main__":

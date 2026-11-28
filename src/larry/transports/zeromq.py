@@ -261,10 +261,10 @@ class ZmqTransport:
         name, _ = _type_info(port.type)
         return _StreamWriter(self._writer(self._net.endpoint(port.service, "stream"), name))
 
-    def event_reader(self, port: EventIn) -> _EventReader:
+    def event_reader(self, port: EventIn[Any]) -> _EventReader:
         return _EventReader(self._reader(self._net.endpoint(port.service, "event"), _EVENT_TYPE, None))
 
-    def event_writer(self, port: EventOut) -> _EventWriter:
+    def event_writer(self, port: EventOut[Any]) -> _EventWriter:
         return _EventWriter(self._writer(self._net.endpoint(port.service, "event"), _EVENT_TYPE))
 
     # --- larry.runtime.TickSync ---

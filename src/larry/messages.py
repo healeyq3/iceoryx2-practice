@@ -6,6 +6,7 @@ alignment. The type name is the class name unless the class defines a
 """
 
 import ctypes
+from enum import IntEnum
 
 import iceoryx2 as iox2
 
@@ -68,13 +69,24 @@ class BrakeCommand(Message):
     ]
 
 
-# --- event ids -------------------------------------------------------------
-# An event id only means something on its service. These move next to their
-# services in the graph spec (step 3).
+# --- event types ------------------------------------------------------------
+# An event service carries one of these, as a stream carries one payload type.
+# The graph checks that a port's enum matches its service's enum.
 
-# on "system_health_events"
-wall_was_hit = iox2.EventId.new(0)
-battery_is_low = iox2.EventId.new(1)
 
-# on "distance_to_obstacle" (event-driven-communication page)
-OBSTACLE_TOO_CLOSE = 5
+class DistanceEvent(IntEnum):
+    """On the distance sensor's event service (event-driven-communication page)."""
+
+    OBSTACLE_TOO_CLOSE = 5
+
+
+class HealthEvent(IntEnum):
+    """On "system_health_events" (event page)."""
+
+    WALL_WAS_HIT = 0
+    BATTERY_IS_LOW = 1
+
+
+# iceoryx2 forms, for the original tutorial programs (larry.tutorial).
+wall_was_hit = iox2.EventId.new(HealthEvent.WALL_WAS_HIT)
+battery_is_low = iox2.EventId.new(HealthEvent.BATTERY_IS_LOW)

@@ -14,6 +14,8 @@ Runners keep writers alive for the node's lifetime, so this only matters at
 shutdown, and for lockstep: a node must not exit before its last outputs are read.
 """
 
+from typing import Any
+
 import iceoryx2 as iox2
 
 from larry.messages import Message
@@ -88,8 +90,8 @@ class IoxTransport:
     def stream_writer[T: Message](self, port: StreamOut[T]) -> _StreamWriter[T]:
         return _StreamWriter(self._pubsub(port.service, port.type).publisher_builder().create())
 
-    def event_reader(self, port: EventIn) -> _EventReader:
+    def event_reader(self, port: EventIn[Any]) -> _EventReader:
         return _EventReader(self._event(port.service).listener_builder().create())
 
-    def event_writer(self, port: EventOut) -> _EventWriter:
+    def event_writer(self, port: EventOut[Any]) -> _EventWriter:
         return _EventWriter(self._event(port.service).notifier_builder().create())

@@ -1,7 +1,7 @@
 """Ultrasonic sensor node (tutorial: publish-subscribe + event-driven pages).
 
-Publishes Distance every tick on "distance_to_obstacle", and signals
-OBSTACLE_TOO_CLOSE on the event service of the same name when below threshold.
+Publishes a Distance every tick on port `distance`, and signals
+OBSTACLE_TOO_CLOSE on port `alarms` when the reading is below threshold.
 
 The measurement is a scripted stand-in until the sim world exists (step 4):
 an obstacle approaching at 2 m/s from 20 m, plus seeded noise. It is a pure
@@ -13,11 +13,9 @@ from dataclasses import dataclass, field
 from typing import Annotated
 
 from larry.clock import NS_PER_S, Time
-from larry.messages import OBSTACLE_TOO_CLOSE, Distance
+from larry.messages import Distance, DistanceEvent
 from larry.ports import EventOut, StreamOut
 
-SERVICE = "distance_to_obstacle"
-THRESHOLD_M = 5.0
 START_M = 20.0
 APPROACH_M_PER_S = 2.0
 FLOOR_M = 0.3
@@ -31,8 +29,8 @@ class Inputs:
 
 @dataclass(frozen=True)
 class Outputs:
-    distance: Annotated[tuple[Distance, ...], StreamOut(SERVICE, Distance)] = ()
-    too_close: Annotated[tuple[int, ...], EventOut(SERVICE)] = ()
+    distance: Annotated[tuple[Distance, ...], StreamOut(Distance)] = ()
+    alarms: Annotated[tuple[DistanceEvent, ...], EventOut(DistanceEvent)] = ()
 
 
 type State = Time | None  # time of the first tick; None before it
@@ -47,6 +45,7 @@ def measure(elapsed: Time, seed: int) -> float:
 @dataclass(frozen=True)
 class UltrasonicSensor:
     seed: int = 0
+    threshold_m: float = 5.0
     name: str = "ultrasonic_sensor"
     inputs: type[Inputs] = field(default=Inputs, init=False, repr=False)
     outputs: type[Outputs] = field(default=Outputs, init=False, repr=False)
@@ -58,5 +57,5 @@ class UltrasonicSensor:
         del inputs
         start = t if state is None else state
         d = measure(t - start, self.seed)
-        too_close = (OBSTACLE_TOO_CLOSE,) if d < THRESHOLD_M else ()
-        return start, Outputs(distance=(Distance(distance_in_meters=d, some_other_property=42.0),), too_close=too_close)
+        alarms = (DistanceEvent.OBSTACLE_TOO_CLOSE,) if d < self.threshold_m else ()
+        return start, Outputs(distance=(Distance(distance_in_meters=d, some_other_property=42.0),), alarms=alarms)

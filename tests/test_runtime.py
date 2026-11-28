@@ -13,12 +13,11 @@ from typing import Annotated, Any
 import iceoryx2 as iox2
 import pytest
 
+from larry import system
 from larry.clock import NS_PER_S, ManualClock
-from larry.messages import Distance
-from larry.nodes.emergency_brake import EmergencyBrake
-from larry.nodes.ultrasonic_sensor import UltrasonicSensor
+from larry.messages import Distance, DistanceEvent
 from larry.ports import EventIn, EventOut, StreamIn, StreamOut, Transport, input_ports
-from larry.runtime import Node, TickRecord, TickSync, run_lockstep, run_node
+from larry.runtime import TickRecord, TickSync, run_lockstep, run_node
 from larry.transports.iox import IoxTransport
 from larry.transports.memory import Bus
 from larry.transports.zeromq import Network
@@ -46,9 +45,9 @@ TRANSPORTS = {"memory": memory_transports, "iceoryx2": iox_transports, "zmq": zm
 
 
 def lockstep_trace(make: Any, ticks: int = 100, seed: int = 0) -> list[TickRecord]:
-    nodes: list[Node[Any, Any, Any]] = [UltrasonicSensor(seed=seed), EmergencyBrake()]
+    instances = system.graph(seed=seed).instances
     trace: list[TickRecord] = []
-    run_lockstep([(n, make(n.name)) for n in nodes], ManualClock(), PERIOD, ticks, on_tick=trace.append)
+    run_lockstep([(i, make(i.name)) for i in instances], ManualClock(), PERIOD, ticks, on_tick=trace.append)
     return trace
 
 
@@ -94,8 +93,8 @@ SERVICE = "semantics_probe"
 
 @dataclass(frozen=True)
 class ProbeIn:
-    msgs: Annotated[tuple[Distance, ...], StreamIn(SERVICE, Distance, depth=3)]
-    events: Annotated[tuple[int, ...], EventIn(SERVICE)]
+    msgs: Annotated[tuple[Distance, ...], StreamIn(Distance, depth=3, service=SERVICE)]
+    events: Annotated[tuple[DistanceEvent, ...], EventIn(DistanceEvent, service=SERVICE + "_events")]
 
 
 @pytest.mark.parametrize("kind", TRANSPORTS)
@@ -106,8 +105,8 @@ def test_stream_depth_drops_oldest_and_events_collapse(kind: str) -> None:
     ports = input_ports(ProbeIn)
     reader = rx.stream_reader(ports["msgs"])  # pyright: ignore[reportArgumentType]
     events = rx.event_reader(ports["events"])  # pyright: ignore[reportArgumentType]
-    writer = tx.stream_writer(StreamOut(SERVICE, Distance))
-    notifier = tx.event_writer(EventOut(SERVICE))
+    writer = tx.stream_writer(StreamOut(Distance, service=SERVICE))
+    notifier = tx.event_writer(EventOut(DistanceEvent, service=SERVICE + "_events"))
 
     # Step through ticks the way a lockstep runner does, so the same test covers
     # synchronous (memory, iceoryx2) and asynchronous (zmq) transports.
@@ -135,8 +134,8 @@ def test_stream_depth_drops_oldest_and_events_collapse(kind: str) -> None:
 def test_reader_copies_survive_publisher() -> None:
     make = iox_transports()
     rx, tx = make("rx"), make("tx")
-    reader = rx.stream_reader(StreamIn("copy_probe", Distance))
-    writer = tx.stream_writer(StreamOut("copy_probe", Distance))
+    reader = rx.stream_reader(StreamIn(Distance, service="copy_probe"))
+    writer = tx.stream_writer(StreamOut(Distance, service="copy_probe"))
     writer.write(Distance(1.5, 0.0))
     [msg] = reader.take()  # take while the publisher lives (see larry.transports.iox)
     del writer, tx  # drop the publisher and its node, and with them the shared memory
@@ -154,7 +153,8 @@ def test_port_declaration_errors_are_caught() -> None:
 
 def test_run_node_free_running_on_manual_clock() -> None:
     trace: list[TickRecord] = []
-    run_node(UltrasonicSensor(), memory_transports()("s"), ManualClock(), PERIOD, max_ticks=10, on_tick=trace.append)
+    sensor = system.graph().instance("ultrasonic_sensor")
+    run_node(sensor, memory_transports()("s"), ManualClock(), PERIOD, max_ticks=10, on_tick=trace.append)
     assert [r.t for r in trace] == [k * PERIOD for k in range(10)]
 
 
@@ -164,8 +164,8 @@ def test_zmq_rejects_wrong_payload_type() -> None:
 
     make = zmq_transports()
     rx, tx = make("rx"), make("tx")
-    reader = rx.stream_reader(StreamIn("typed", Position))
-    writer = tx.stream_writer(StreamOut("typed", Distance))  # same service, other type
+    reader = rx.stream_reader(StreamIn(Position, service="typed"))
+    writer = tx.stream_writer(StreamOut(Distance, service="typed"))  # same service, other type
     assert isinstance(tx, TickSync)
     tx.ready()
     reader.take()
@@ -177,6 +177,6 @@ def test_zmq_rejects_wrong_payload_type() -> None:
 
 def test_zmq_allows_one_writer_per_service() -> None:
     make = zmq_transports()
-    make("a").stream_writer(StreamOut("solo", Distance))
+    make("a").stream_writer(StreamOut(Distance, service="solo"))
     with pytest.raises(RuntimeError, match="one bind per endpoint"):
-        make("b").stream_writer(StreamOut("solo", Distance))
+        make("b").stream_writer(StreamOut(Distance, service="solo"))

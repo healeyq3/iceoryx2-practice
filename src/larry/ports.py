@@ -1,12 +1,16 @@
 """Ports: what a node needs from messaging, independent of any transport.
 
 A node declares its ports as `Annotated` fields on its Inputs/Outputs
-dataclasses. One declaration gives both the Python type (for the step function)
-and the wiring (for the runner):
+dataclasses. The field name is the port name. One declaration gives both the
+Python type (for the step function) and the port spec (for the runner):
 
     @dataclass(frozen=True)
     class Inputs:
-        distance: Annotated[tuple[Distance, ...], StreamIn("distance_to_obstacle", Distance)]
+        distance: Annotated[tuple[Distance, ...], StreamIn(Distance, depth=3)]
+        alarms: Annotated[tuple[DistanceEvent, ...], EventIn(DistanceEvent)]
+
+Nodes do not name services. The graph (larry.graph) maps each port to a
+service and fills in `service` before a transport sees the port.
 
 Semantics (every transport must provide exactly these):
 - Stream: typed messages, delivered in order. A reader gets every message sent
@@ -14,7 +18,8 @@ Semantics (every transport must provide exactly these):
   Readers get owned copies, so nothing depends on transport buffer lifetimes.
 - Event: "id happened at least once since the last read". Repeats collapse to
   one, and ids come back sorted. (This matches iceoryx2 events, which carry a
-  count, not a queue.)
+  count, not a queue.) Ids are typed: each event service carries one IntEnum,
+  as each stream carries one payload type.
 - No history: a reader that joins late sees only messages sent after it joined.
 
 Request-response and shared state (blackboard) come later, when a node needs them.
@@ -22,6 +27,7 @@ Request-response and shared state (blackboard) come later, when a node needs the
 
 import dataclasses
 from dataclasses import dataclass
+from enum import IntEnum
 from typing import Annotated, Any, Protocol, get_args, get_origin, get_type_hints
 
 from larry.messages import Message
@@ -29,11 +35,14 @@ from larry.messages import Message
 MAX_DEPTH = 64  # upper bound on StreamIn.depth (transports size buffers with it)
 
 
+# `service` is empty in a node's declaration; larry.graph fills it in.
+
+
 @dataclass(frozen=True)
 class StreamIn[T: Message]:
-    service: str
     type: type[T]
     depth: int = 8
+    service: str = ""
 
     def __post_init__(self) -> None:
         if not 1 <= self.depth <= MAX_DEPTH:
@@ -42,22 +51,25 @@ class StreamIn[T: Message]:
 
 @dataclass(frozen=True)
 class StreamOut[T: Message]:
-    service: str
     type: type[T]
+    service: str = ""
 
 
 @dataclass(frozen=True)
-class EventIn:
-    service: str
+class EventIn[E: IntEnum]:
+    type: type[E]
+    service: str = ""
 
 
 @dataclass(frozen=True)
-class EventOut:
-    service: str
+class EventOut[E: IntEnum]:
+    type: type[E]
+    service: str = ""
 
 
-type InPort = StreamIn[Any] | EventIn
-type OutPort = StreamOut[Any] | EventOut
+type InPort = StreamIn[Any] | EventIn[Any]
+type OutPort = StreamOut[Any] | EventOut[Any]
+type Port = InPort | OutPort
 _IN_PORTS = (StreamIn, EventIn)
 _OUT_PORTS = (StreamOut, EventOut)
 
@@ -90,8 +102,8 @@ class Transport(Protocol):
 
     def stream_reader[T: Message](self, port: StreamIn[T]) -> StreamReader[T]: ...
     def stream_writer[T: Message](self, port: StreamOut[T]) -> StreamWriter[T]: ...
-    def event_reader(self, port: EventIn) -> EventReader: ...
-    def event_writer(self, port: EventOut) -> EventWriter: ...
+    def event_reader(self, port: EventIn[Any]) -> EventReader: ...
+    def event_writer(self, port: EventOut[Any]) -> EventWriter: ...
 
 
 # --- reading port declarations off a dataclass -----------------------------------
