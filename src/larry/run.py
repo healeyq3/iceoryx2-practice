@@ -19,6 +19,14 @@ mode; only the runner, clock, and transport change.
   # deployment: a resolved artifact from `python -m larry.config check ... -o build/larry.json`
   uv run python -m larry.run node emergency_brake --resolved build/larry.json
 
+  # recording (larry.recording, docs/recording.md) in every mode: --record DIR, one MCAP file per process;
+  # replay (larry.replay): every node from its own inputs, or a live subgraph, checked bit for bit;
+  # with -O/--set, a what-if: the first divergence from the recording
+  uv run python -m larry.run launch -O configs/sim.toml --seconds 15 --group mission,planner,obstacle_fusion,emergency_brake --record build/rec
+  uv run python -m larry.run replay build/rec
+  uv run python -m larry.run replay build/rec --live mission,planner,obstacle_fusion,emergency_brake
+  uv run python -m larry.run replay build/rec --set nodes.emergency_brake.params.threshold_m=4.0
+
 --transport overrides [run].transport.
 
 Link services ([links] in config, docs/bridges.md) carry MAVLink frames. In
@@ -29,6 +37,7 @@ the seeded loss emulation applies.
 """
 
 import argparse
+import contextlib
 import os
 import secrets
 import shlex
@@ -37,7 +46,8 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+import tomllib
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +55,7 @@ from larry.clock import NS_PER_S, ManualClock, MonotonicClock, Shutdown
 from larry.config import ConfigError, Resolved, load, load_artifact
 from larry.messages import MavlinkFrame
 from larry.ports import AbstractTransport
-from larry.runtime import LocalTicks, TickRecord, run_lockstep, run_node, run_ticks
+from larry.runtime import LocalTicks, OnTick, TickRecord, run_lockstep, run_node, run_ticks
 
 DEFAULT_CONFIG = Path("configs/larry.toml")
 
@@ -150,6 +160,7 @@ def launch(args: argparse.Namespace, cfg: Resolved, transport_kind: str) -> int:
     or after --seconds. Returns the worst child exit code. A runner concern:
     the nodes themselves never see the wall clock."""
     source = source_args(args)
+    record = record_args(args, "launch")
     children: list[subprocess.Popen[bytes]] = []
     for names in units(cfg, args.group, args.exclude):
         shown = {s.split(".")[0] for s in args.show}
@@ -157,7 +168,7 @@ def launch(args: argparse.Namespace, cfg: Resolved, transport_kind: str) -> int:
         mode = ["node", *names] if len(names) == 1 else ["group", *names]
         show = [a for s in args.show for a in ("--show", s)]
         cmd = [sys.executable, "-m", "larry.run", *mode, *source, "--transport", transport_kind, *quiet, *show]
-        children.append(subprocess.Popen(cmd))
+        children.append(subprocess.Popen(cmd + record))
     shutdown = Shutdown().install()
     while not shutdown.wait(args.seconds if args.seconds is not None else 3600.0) and args.seconds is None:
         pass
@@ -190,12 +201,12 @@ def member(args: argparse.Namespace, cfg: Resolved) -> int:
     ticks = GrantedTicks(args.runner, ",".join(args.names), timeout_s=2 * args.timeout, start_timeout_s=2 * args.start_timeout)
     try:
         make = cosim_transports(cfg, args.namespace, args.timeout)
-        with open(args.trace, "w") as out:
+        with open(args.trace, "w") as out, recording(args, cfg, args.names, "cosim") as record:
 
-            def record(r: TickRecord) -> None:
+            def write_trace(r: TickRecord) -> None:
                 _ = out.write(encode(r) + "\n")
 
-            run_ticks([(i, make(i.name)) for i in instances], ManualClock(), ticks, on_tick=record)
+            run_ticks([(i, make(i.name)) for i in instances], ManualClock(), ticks, on_tick=hooks(write_trace, record))
         return 0
     except Exception as e:  # report to the runner, then exit with one line, not a traceback
         ticks.fail(f"{type(e).__name__}: {e}")
@@ -214,6 +225,7 @@ def cosim(args: argparse.Namespace, cfg: Resolved) -> int:
     external = set(args.external)
     run_id = f"larry-cosim-{os.getpid()}-{secrets.token_hex(3)}"
     trace_dir = Path(tempfile.mkdtemp(prefix=f"{run_id}-"))
+    record = record_args(args, "cosim", run_id)
     runner = Runner(args.bind, timeout_s=args.timeout, start_timeout_s=args.start_timeout)
     children: dict[str, subprocess.Popen[bytes]] = {}
 
@@ -221,7 +233,7 @@ def cosim(args: argparse.Namespace, cfg: Resolved) -> int:
         return [
             sys.executable, "-m", "larry.run", "member", *name.split(","), *source_args(args),
             "--runner", runner.endpoint, "--namespace", f"{run_id}/", "--trace", str(trace_dir / f"{name}.jsonl"),
-            "--timeout", str(args.timeout), "--start-timeout", str(args.start_timeout),
+            "--timeout", str(args.timeout), "--start-timeout", str(args.start_timeout), *record,
         ]  # fmt: skip
 
     try:
@@ -264,6 +276,59 @@ def _stop(children: Mapping[str, "subprocess.Popen[bytes]"], timeout_s: float) -
             p.wait()
 
 
+def new_run_id(mode: str) -> str:
+    return f"larry-{mode}-{os.getpid()}-{secrets.token_hex(3)}"
+
+
+def record_args(args: argparse.Namespace, mode: str, run_id: str | None = None) -> list[str]:
+    """The recording arguments of a child process: the same directory, this run's id."""
+    if args.record is None:
+        return []
+    if any(args.record.glob("*.mcap")):
+        raise SystemExit(f"{args.record}: already holds a recording; record each run into its own directory")
+    return ["--record", str(args.record), "--run-id", run_id or new_run_id(mode)]
+
+
+@contextlib.contextmanager
+def recording(args: argparse.Namespace, cfg: Resolved, names: list[str], mode: str, unit: str | None = None) -> Iterator[OnTick | None]:
+    """With --record DIR: an on_tick hook that records `names` to DIR/<unit>.mcap (larry.recording).
+    A free-running recorder drops records when its writer falls behind; a lockstep one waits."""
+    if args.record is None:
+        yield None
+        return
+    from larry.recording import Recorder
+
+    unit = unit or ",".join(names)
+    lockstep = mode in ("lockstep", "cosim")
+    path = args.record / f"{unit}.mcap"
+    try:
+        recorder = Recorder(
+            path, cfg, names, run_id=args.run_id or new_run_id(mode),
+            unit=unit, mode=mode, clock="manual" if lockstep else "monotonic", drop=not lockstep,
+        )  # fmt: skip
+    except FileExistsError as e:
+        raise SystemExit(f"{path}: exists; record each run into its own directory") from e
+    try:
+        yield recorder
+    finally:
+        recorder.close()
+        dropped = f", {recorder.dropped} dropped" if recorder.dropped else ""
+        print(f"recorded {recorder.path}: {recorder.written} records{dropped}", flush=True)
+
+
+def hooks(*fs: OnTick | None) -> OnTick | None:
+    """Several on_tick hooks as one, in order."""
+    chosen = [f for f in fs if f is not None]
+    if len(chosen) <= 1:
+        return chosen[0] if chosen else None
+
+    def every(r: TickRecord) -> None:
+        for f in chosen:
+            f(r)
+
+    return every
+
+
 def report_trace(records: list[TickRecord], path: Path | None) -> None:
     """Print the trace digest (equal digests: equal traces); write the trace if asked."""
     from larry import trace
@@ -282,6 +347,60 @@ def load_config(args: argparse.Namespace) -> Resolved:
         raise SystemExit(f"invalid config: {e}") from e
 
 
+def override(sets: list[str]) -> dict[str, Any]:
+    """`--set a.b.c=VALUE` (VALUE in TOML syntax) -> {"a": {"b": {"c": VALUE}}}, merged."""
+    out: dict[str, Any] = {}
+    for item in sets:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            raise SystemExit(f"--set {item!r}: expected KEY=VALUE")
+        try:
+            parsed = tomllib.loads(f"v = {value}")["v"]
+        except tomllib.TOMLDecodeError as e:
+            raise SystemExit(f"--set {item!r}: VALUE is not a TOML value: {e}") from e
+        *path, last = key.split(".")
+        table = out
+        for part in path:
+            table = table.setdefault(part, {})
+        table[last] = parsed
+    return out
+
+
+def replay(args: argparse.Namespace) -> int:
+    """Replay a recording (larry.replay). Without -O/--set: a bit-for-bit check (exit 1 on a
+    divergence). With them: a what-if, which reports where the outputs first change."""
+    from larry import recording
+    from larry.config import apply
+    from larry.replay import Divergence, replay_nodes, replay_subgraph
+
+    try:
+        rec = recording.read(args.paths)
+        what_if = bool(args.overlay or args.set)
+        cfg = apply(rec.cfg.data, tuple(args.overlay), override(args.set), rec.cfg.sources) if what_if else rec.cfg
+        print(recording.info(rec), flush=True)
+        if args.live:
+            live = [n for group in args.live for n in group.split(",")]
+            _, divergences = replay_subgraph(rec, live, cfg, what_if=what_if)
+            title = f"subgraph {','.join(live)} live, the rest recorded"
+        else:
+            divergences = replay_nodes(rec, cfg, what_if=what_if)
+            title = "node by node, each from its own recorded inputs"
+    except (recording.RecordingError, ConfigError) as e:
+        raise SystemExit(f"replay: {e}") from e
+    print(f"replay {title}; config {cfg.hash}" + (f" (what-if; recorded {rec.cfg.hash})" if what_if else ""), flush=True)
+
+    def line(name: str, d: Divergence | None) -> str:
+        if d is None:
+            return f"  {name:20s} bit-for-bit equal"
+        t = (d.t - rec.records[name][0].t) / NS_PER_S  # from the node's first tick
+        return (f"  {name:20s} differs first at k={d.k} t={t:.2f}s {d.port}: "
+                f"recorded [{', '.join(map(_show, d.recorded))}] replayed [{', '.join(map(_show, d.replayed))}]")  # fmt: skip
+
+    for name, d in divergences.items():
+        print(line(name, d), flush=True)
+    return 1 if any(divergences.values()) and not what_if else 0
+
+
 def main() -> None:
     common = argparse.ArgumentParser(add_help=False)
     source = common.add_mutually_exclusive_group()
@@ -289,6 +408,8 @@ def main() -> None:
     source.add_argument("--resolved", type=Path, help="resolved artifact from `larry.config check -o`")
     common.add_argument("-O", "--overlay", type=Path, action="append", default=[], help="overlay TOML (repeatable)")
     common.add_argument("--transport", choices=["iceoryx2", "zmq", "memory"], help="override [run].transport")
+    common.add_argument("--record", type=Path, metavar="DIR", help="record every tick to DIR/<process>.mcap (docs/recording.md)")
+    common.add_argument("--run-id", help=argparse.SUPPRESS)  # set by launch/cosim: one run id for all files
 
     parser = argparse.ArgumentParser(description="Run Larry's nodes.")
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -324,8 +445,15 @@ def main() -> None:
     for p in (p_cosim, p_member):
         p.add_argument("--timeout", type=float, default=10.0, help="seconds a tick may take (default: %(default)s)")
         p.add_argument("--start-timeout", type=float, default=60.0, help="seconds to start every process (default: %(default)s)")
+    p_replay = sub.add_parser("replay", help="replay a recording, checked bit for bit; with -O/--set, a what-if")
+    p_replay.add_argument("paths", type=Path, nargs="+", metavar="PATH", help="MCAP files, or a directory of them (one run)")
+    p_replay.add_argument("--live", action="append", default=[], metavar="A,B,C", help="run these nodes together; the others replay their recording")
+    p_replay.add_argument("-O", "--overlay", type=Path, action="append", default=[], help="what-if: an overlay over the recorded config")
+    p_replay.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="what-if: e.g. nodes.emergency_brake.params.threshold_m=4.0")
     args = parser.parse_args()
 
+    if args.mode == "replay":
+        raise SystemExit(replay(args))
     cfg = load_config(args)
     transport_kind = args.transport or cfg.run.transport
     print(f"config {cfg.hash} from {', '.join(cfg.sources) or '(artifact)'}; transport={transport_kind}", flush=True)
@@ -339,15 +467,17 @@ def main() -> None:
         clock = MonotonicClock(shutdown)
         t0 = clock.now()
         make = with_links(cfg, process_transports(transport_kind), udp_link)
-        on_tick = None if args.quiet else (lambda r: print_record(r, t0, set(args.show)))
-        if args.mode == "group":
-            pairs = [(i, make(i.name)) for i in instances]
-            run_lockstep(pairs, clock, cfg.run.period_ns, None, on_tick=on_tick, shutdown=shutdown)
-            print(f"exit {','.join(args.names)}", flush=True)
-        else:
-            [instance] = instances
-            schedule = run_node(instance, make(instance.name), clock, cfg.run.period_ns, shutdown, on_tick=on_tick)
-            print(f"exit {instance.name}: {schedule.late} late, {schedule.missed} missed", flush=True)
+        show = None if args.quiet else (lambda r: print_record(r, t0, set(args.show)))
+        with recording(args, cfg, [i.name for i in instances], args.mode) as record:
+            on_tick = hooks(show, record)
+            if args.mode == "group":
+                pairs = [(i, make(i.name)) for i in instances]
+                run_lockstep(pairs, clock, cfg.run.period_ns, None, on_tick=on_tick, shutdown=shutdown)
+                print(f"exit {','.join(args.names)}", flush=True)
+            else:
+                [instance] = instances
+                schedule = run_node(instance, make(instance.name), clock, cfg.run.period_ns, shutdown, on_tick=on_tick)
+                print(f"exit {instance.name}: {schedule.late} late, {schedule.missed} missed", flush=True)
     elif args.mode in ("cosim", "member"):
         if transport_kind != "iceoryx2":
             raise SystemExit(f"{args.mode} runs on iceoryx2 inside the mission unit and UDP on the links, not {transport_kind!r}")
@@ -362,11 +492,12 @@ def main() -> None:
         show = set(args.show)
         records: list[TickRecord] = []
 
-        def record(r: TickRecord) -> None:
+        def keep(r: TickRecord) -> None:
             records.append(r)
             print_record(r, show=show)
 
-        run_lockstep(instances, ManualClock(), cfg.run.period_ns, args.ticks, on_tick=record)
+        with recording(args, cfg, [i.name for i, _ in instances], "lockstep", "lockstep") as record:
+            run_lockstep(instances, ManualClock(), cfg.run.period_ns, args.ticks, on_tick=hooks(keep, record))
         report_trace(records, args.trace)
 
 

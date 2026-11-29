@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "iceoryx2>=0.10.1",
+    "mcap>=1.6.0",
     "pymavlink>=2.4.50",
     "pyzmq>=27.3.0",
 ]
