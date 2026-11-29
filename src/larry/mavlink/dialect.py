@@ -1069,6 +1069,7 @@ MAVLINK_MSG_ID_COMMAND_ACK = 77
 MAVLINK_MSG_ID_SET_POSITION_TARGET_LOCAL_NED = 84
 MAVLINK_MSG_ID_LARRY_STATUS = 41000
 MAVLINK_MSG_ID_LARRY_CU_STATUS = 41001
+MAVLINK_MSG_ID_LARRY_TICK = 41002
 MAVLINK_MSG_ID_HEARTBEAT = 0
 
 
@@ -1347,6 +1348,48 @@ class MAVLink_larry_cu_status_message(MAVLink_message):
 setattr(MAVLink_larry_cu_status_message, "name", mavlink_msg_deprecated_name_property())
 
 
+class MAVLink_larry_tick_message(MAVLink_message):
+    """
+    Lockstep only (docs/bridges.md section 6): the end-of-tick marker
+    of one link direction. Sent by the link transport after the frames
+    of a tick, also when there are none. Nodes never see it.
+    """
+
+    id = MAVLINK_MSG_ID_LARRY_TICK
+    msgname = "LARRY_TICK"
+    fieldnames = ["tick", "stamp_ns", "frames"]
+    ordered_fieldnames = ["tick", "stamp_ns", "frames"]
+    fieldtypes = ["uint64_t", "int64_t", "uint16_t"]
+    fielddisplays_by_name: Dict[str, str] = {}
+    fieldenums_by_name: Dict[str, str] = {}
+    fieldunits_by_name: Dict[str, str] = {"stamp_ns": "ns"}
+    native_format = bytearray(b"<QqH")
+    orders = [0, 1, 2]
+    lengths = [1, 1, 1]
+    array_lengths = [0, 0, 0]
+    crc_extra = 155
+    unpacker = struct.Struct("<QqH")
+    instance_field = None
+    instance_offset = -1
+
+    def __init__(self, tick: int, stamp_ns: int, frames: int):
+        MAVLink_message.__init__(self, MAVLink_larry_tick_message.id, MAVLink_larry_tick_message.msgname)
+        self._fieldnames = MAVLink_larry_tick_message.fieldnames
+        self._instance_field = MAVLink_larry_tick_message.instance_field
+        self._instance_offset = MAVLink_larry_tick_message.instance_offset
+        self.tick = tick
+        self.stamp_ns = stamp_ns
+        self.frames = frames
+
+    def pack(self, mav: "MAVLink", force_mavlink1: bool = False) -> bytes:
+        return self._pack(mav, self.crc_extra, self.unpacker.pack(self.tick, self.stamp_ns, self.frames), force_mavlink1=force_mavlink1)
+
+
+# Define name on the class for backwards compatibility (it is now msgname).
+# Done with setattr to hide the class variable from mypy.
+setattr(MAVLink_larry_tick_message, "name", mavlink_msg_deprecated_name_property())
+
+
 class MAVLink_heartbeat_message(MAVLink_message):
     """
     The heartbeat message shows that a system or component is present
@@ -1402,6 +1445,7 @@ mavlink_map: Dict[int, Type[MAVLink_message]] = {
     MAVLINK_MSG_ID_SET_POSITION_TARGET_LOCAL_NED: MAVLink_set_position_target_local_ned_message,
     MAVLINK_MSG_ID_LARRY_STATUS: MAVLink_larry_status_message,
     MAVLINK_MSG_ID_LARRY_CU_STATUS: MAVLink_larry_cu_status_message,
+    MAVLINK_MSG_ID_LARRY_TICK: MAVLink_larry_tick_message,
     MAVLINK_MSG_ID_HEARTBEAT: MAVLink_heartbeat_message,
 }
 
@@ -1998,6 +2042,34 @@ class MAVLink(object):
 
         """
         self.send(self.larry_cu_status_encode(time_boot_ms, maneuver, done), force_mavlink1=force_mavlink1)
+
+    def larry_tick_encode(self, tick: int, stamp_ns: int, frames: int) -> MAVLink_larry_tick_message:
+        """
+        Lockstep only (docs/bridges.md section 6): the end-of-tick marker of
+        one link direction. Sent by the link transport after the
+        frames of a tick, also when there are none. Nodes never see
+        it.
+
+        tick                      : Tick index of the frames before this marker. (type:uint64_t)
+        stamp_ns                  : Header stamp of those frames (the sender's tick time). The wire has no other place for it. [ns] (type:int64_t)
+        frames                    : Number of frames of this tick on this link (after emulated loss). (type:uint16_t)
+
+        """
+        return MAVLink_larry_tick_message(tick, stamp_ns, frames)
+
+    def larry_tick_send(self, tick: int, stamp_ns: int, frames: int, force_mavlink1: bool = False) -> None:
+        """
+        Lockstep only (docs/bridges.md section 6): the end-of-tick marker of
+        one link direction. Sent by the link transport after the
+        frames of a tick, also when there are none. Nodes never see
+        it.
+
+        tick                      : Tick index of the frames before this marker. (type:uint64_t)
+        stamp_ns                  : Header stamp of those frames (the sender's tick time). The wire has no other place for it. [ns] (type:int64_t)
+        frames                    : Number of frames of this tick on this link (after emulated loss). (type:uint16_t)
+
+        """
+        self.send(self.larry_tick_encode(tick, stamp_ns, frames), force_mavlink1=force_mavlink1)
 
     def heartbeat_encode(self, type: int, autopilot: int, base_mode: int, custom_mode: int, system_status: int, mavlink_version: int = 3) -> MAVLink_heartbeat_message:
         """

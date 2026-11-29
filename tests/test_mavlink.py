@@ -106,6 +106,7 @@ def test_larry_ids_are_free_in_pymavlink_all() -> None:
 
     assert dialect.MAVLink_larry_status_message.id not in everything.mavlink_map
     assert dialect.MAVLink_larry_cu_status_message.id not in everything.mavlink_map
+    assert dialect.MAVLink_larry_tick_message.id not in everything.mavlink_map
     ours = {v for k, v in vars(dialect).items() if k.startswith("LARRY_CMD_")}
     assert not ours & set(everything.enums["MAV_CMD"])
 

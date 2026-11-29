@@ -12,7 +12,7 @@
      copied message has the same id, fields, types and CRC extra as pymavlink's
      common dialect, so a common-speaking peer understands them.
   3. Larry's own entries: commands (MAV_CMD 41000-41099), phases, maneuvers,
-     LARRY_STATUS (message id 41000), LARRY_CU_STATUS (41001). Both ranges are unused in pymavlink's all.xml (2.4.50).
+     LARRY_STATUS (message id 41000), LARRY_CU_STATUS (41001), LARRY_TICK (41002). Both ranges are unused in pymavlink's all.xml (2.4.50).
 -->
 <mavlink>
   <include>minimal.xml</include>
@@ -167,6 +167,12 @@
       <field type="uint32_t" name="time_boot_ms" units="ms">Timestamp (control-unit time).</field>
       <field type="uint8_t" name="maneuver" enum="LARRY_MANEUVER">The maneuver being executed.</field>
       <field type="uint8_t" name="done">1: the maneuver (LEAVE_BASE, PARK) is complete.</field>
+    </message>
+    <message id="41002" name="LARRY_TICK">
+      <description>Lockstep only (docs/bridges.md section 6): the end-of-tick marker of one link direction. Sent by the link transport after the frames of a tick, also when there are none. Nodes never see it.</description>
+      <field type="uint64_t" name="tick">Tick index of the frames before this marker.</field>
+      <field type="int64_t" name="stamp_ns" units="ns">Header stamp of those frames (the sender's tick time). The wire has no other place for it.</field>
+      <field type="uint16_t" name="frames">Number of frames of this tick on this link (after emulated loss).</field>
     </message>
   </messages>
 </mavlink>
