@@ -66,14 +66,22 @@ class Outputs:
     obstacle: Annotated[Obstacle | None, StateOut(Obstacle)] = None
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class Params:
+    """The params of `ObstacleFusion` (config sets them; frozen: `step` reads them only)."""
+
+    max_age_s: float = 0.25  # 2.5 periods at 10 Hz
+
+
 @register("perception.obstacle_fusion")
 @final
 @dataclass(slots=True)
-class ObstacleFusion(AbstractNode[Inputs, Outputs]):
+class ObstacleFusion(AbstractNode[Params, Inputs, Outputs]):
     """Writes the fused obstacle picture on each sample and each sensor deadline; see the module docstring."""
 
-    max_age_s: float = 0.25  # 2.5 periods at 10 Hz
     name: str = "obstacle_fusion"
+    params: Params = field(default_factory=Params)
     ultrasonic: Distance | None = field(default=None, init=False)
     """State: the latest ultrasonic sample (None: none yet)."""
     lidar: Distance | None = field(default=None, init=False)
@@ -81,7 +89,7 @@ class ObstacleFusion(AbstractNode[Inputs, Outputs]):
 
     @override
     def triggers(self) -> Triggers:
-        age = seconds(self.max_age_s)
+        age = seconds(self.params.max_age_s)
         return (OnWrite("ultrasonic"), OnWrite("lidar"), Deadline("ultrasonic", age), Deadline("lidar", age))
 
     @override
@@ -93,4 +101,4 @@ class ObstacleFusion(AbstractNode[Inputs, Outputs]):
         # No picture at t0, even if a sample arrives at t0: the next sample or deadline writes the first one.
         if act.started:
             return Outputs()
-        return Outputs(fuse([(ULTRASONIC, self.ultrasonic), (LIDAR, self.lidar)], act.t, seconds(self.max_age_s)))
+        return Outputs(fuse([(ULTRASONIC, self.ultrasonic), (LIDAR, self.lidar)], act.t, seconds(self.params.max_age_s)))

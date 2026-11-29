@@ -1,6 +1,6 @@
 """Graph checks and fan-out (larry.system.graph), and port declaration checks (larry.core.ports)."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, final, override
 
 import pytest
@@ -8,7 +8,7 @@ from toys import AlarmLog, Brake, Client, Nothing, Phases, Raiser, Sensor, Serve
 
 from larry.system.graph import EventService, Graph, GraphError, Instance, RequestService, StateService, StreamService, Target
 from larry.messages import Alarm, BrakeCommand, CommandVerdict, Distance, Mission, OperatorCommand
-from larry.core.node import AbstractNode
+from larry.core.node import AbstractNode, NoParams
 from larry.core.ports import StateIn, StreamIn, input_ports
 from larry.core.triggers import Activation, OnWrite, Triggers
 
@@ -87,8 +87,9 @@ def test_port_fields_must_have_the_right_shape() -> None:
 def test_triggers_must_name_inputs() -> None:
     @final
     @dataclass(frozen=True, slots=True)
-    class Typo(AbstractNode[WatchIn, Nothing]):
+    class Typo(AbstractNode[NoParams, WatchIn, Nothing]):
         name: str = "typo"
+        params: NoParams = field(default_factory=NoParams)
 
         @override
         def triggers(self) -> Triggers:
@@ -100,3 +101,51 @@ def test_triggers_must_name_inputs() -> None:
 
     with pytest.raises(TypeError, match="unknown input 'misison'"):
         _ = Typo()
+
+
+def test_params_must_be_a_frozen_dataclass() -> None:
+    @dataclass(slots=True)
+    class Loose:
+        gain: float = 1.0
+
+    with pytest.raises(TypeError, match="must be a frozen dataclass"):
+
+        @final
+        @dataclass(slots=True)
+        class _Bad(AbstractNode[Loose, WatchIn, Nothing]):  # pyright: ignore[reportUnusedClass]  # defining it is the test
+            name: str = "bad"
+            params: Loose = field(default_factory=Loose)
+
+            @override
+            def triggers(self) -> Triggers:
+                return ()
+
+            @override
+            def step(self, _inputs: WatchIn, _act: Activation, /) -> Nothing:
+                return Nothing()
+
+
+def test_state_fields_must_not_be_init_fields() -> None:
+    @final
+    @dataclass(slots=True)
+    class Settable(AbstractNode[NoParams, WatchIn, Nothing]):
+        name: str = "settable"
+        params: NoParams = field(default_factory=NoParams)
+        count: int = 0  # state, but settable from outside: rejected
+
+        @override
+        def triggers(self) -> Triggers:
+            return ()
+
+        @override
+        def step(self, _inputs: WatchIn, _act: Activation, /) -> Nothing:
+            return Nothing()
+
+    with pytest.raises(TypeError, match="init fields must be exactly name and params"):
+        _ = Settable()
+
+
+def test_a_step_cannot_change_a_param() -> None:
+    brake = Brake()
+    with pytest.raises(AttributeError):  # dataclasses.FrozenInstanceError
+        brake.params.threshold_m = 9.0  # pyright: ignore[reportAttributeAccessIssue]  # the type checker rejects it too

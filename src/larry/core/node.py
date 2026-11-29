@@ -2,22 +2,27 @@
 
     outputs = node.step(inputs, activation)        # the node updates its own state
 
-A node is a final dataclass that subclasses `AbstractNode`, naming its inputs
-and outputs types once. Parameters are init fields (config sets them); state
-is fields with `init=False` (config cannot set them):
+A node is a final dataclass that subclasses `AbstractNode`, naming its
+params, inputs and outputs types once. Its only init fields are `name` and
+`params`; every other field is state, with `init=False`:
+
+    @final
+    @dataclass(frozen=True, slots=True)
+    class Params:                                   # frozen: step cannot change a param
+        threshold_m: float = 5.0
+        timeout_s: float = 0.25
 
     @register("safety.emergency_brake")
     @final
     @dataclass(slots=True)
-    class EmergencyBrake(AbstractNode[Inputs, Outputs]):
-        threshold_m: float = 5.0                    # parameters: set from configuration
-        timeout_s: float = 0.25
+    class EmergencyBrake(AbstractNode[Params, Inputs, Outputs]):
         name: str = "emergency_brake"               # the instance name (config sets it)
-        engaged: bool = field(default=False, init=False)   # state: changed by step
+        params: Params = field(default_factory=Params)       # config sets it
+        engaged: bool = field(default=False, init=False)     # state: changed by step
 
         @override
-        def triggers(self) -> Triggers:     # kinds here, numbers from parameters
-            return (OnWrite("distance"), Deadline("distance", seconds(self.timeout_s)))
+        def triggers(self) -> Triggers:     # kinds here, numbers from params
+            return (OnWrite("distance"), Deadline("distance", seconds(self.params.timeout_s)))
 
         @override
         def step(self, inputs: Inputs, act: Activation, /) -> Outputs: ...
@@ -29,23 +34,33 @@ A node never touches a transport, a clock, or a service name.
 
 import abc
 import dataclasses
-from typing import Any, ClassVar, TypeVar, get_args
+from dataclasses import dataclass
+from typing import Any, ClassVar, TypeVar, final, get_args
 
 from larry.core.abstract import Module
 from larry.core.ports import input_ports, output_ports, wake_at_field
 from larry.core.triggers import Activation, Deadline, OnWrite, Triggers
 
 
-class AbstractNode[I, O](Module, abc.ABC):
-    """The base of every node. I is the Inputs dataclass, O the Outputs dataclass.
+@final
+@dataclass(frozen=True, slots=True)
+class NoParams:
+    """The Params of a node that has none."""
 
-    Implementations are final dataclasses. Parameters (thresholds, periods) are
-    init fields: the config sets them, and `step` only reads them. State is
-    fields with `init=False`: the node starts with their defaults, and `step`
-    changes them.
+
+class AbstractNode[P, I, O](Module, abc.ABC):
+    """The base of every node. P is the Params dataclass, I the Inputs, O the Outputs.
+
+    Implementations are final dataclasses with exactly two init fields:
+    - `name`: the instance name;
+    - `params`: a P, a frozen dataclass (thresholds, periods). The config builds
+      it; `step` can read it but not change it.
+    Every other field is state, with `init=False`: the node starts with its
+    default (or its own `__post_init__` sets it from the params), and `step`
+    changes it. `__init_subclass__` and `__check_init__` enforce both rules.
 
     Determinism: the outputs of a step, and the state after it, depend only on
-    the parameters and on the (inputs, act) of every step since construction.
+    the params and on the (inputs, act) of every step since construction.
     So replay (larry.record.replay) builds a fresh node and steps it on the
     recorded inputs, and gets the recorded outputs.
 
@@ -64,30 +79,46 @@ class AbstractNode[I, O](Module, abc.ABC):
     name: str
     """The instance name. The config sets it from the node's table key; it names the runner and the recording."""
 
+    params: P
+    """The node's params (abstract attribute: every final node declares `params: Params`)."""
+
     # Set from the type arguments when a subclass is defined:
-    # class X(AbstractNode[Inputs, Outputs]) -> X.inputs = Inputs, X.outputs = Outputs.
+    # class X(AbstractNode[Params, Inputs, Outputs]) -> X.params_type = Params, X.inputs = Inputs, X.outputs = Outputs.
+    params_type: ClassVar[type[Any]]
     inputs: ClassVar[type[Any]]
     outputs: ClassVar[type[Any]]
 
+    @abc.abstractmethod
+    def __init__(self, name: str, params: P) -> None:
+        """The constructor every node has: `@dataclass` generates it from the two init fields.
+
+        Declared here so that `Instance.make()` can build any node by its type.
+        """
+
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Read `inputs` and `outputs` off the type arguments, and check their port fields."""
+        """Read `params_type`, `inputs` and `outputs` off the type arguments, and check them."""
         super().__init_subclass__(**kwargs)
         for base in cls.__dict__.get("__orig_bases__", ()):
             args = get_args(base)
-            if len(args) == 2 and not any(isinstance(a, TypeVar) for a in args):
-                cls.inputs, cls.outputs = args
+            if len(args) == 3 and not any(isinstance(a, TypeVar) for a in args):
+                cls.params_type, cls.inputs, cls.outputs = args
+                if not dataclasses.is_dataclass(cls.params_type) or not cls.params_type.__dataclass_params__.frozen:  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
+                    raise TypeError(f"{cls.__name__}: params type {cls.params_type.__name__} must be a frozen dataclass")
                 # Malformed port declarations fail here, when the module is imported.
                 _ = input_ports(cls.inputs)
                 _ = output_ports(cls.outputs)
                 _ = wake_at_field(cls.outputs)
 
     def __check_init__(self) -> None:
-        """Check the instance: concrete type arguments, a non-empty `name`, and triggers on declared inputs."""
+        """Check the instance: concrete type arguments, init fields `name` and `params` only, a non-empty name, and triggers on declared inputs."""
         cls = type(self)
         if "inputs" not in vars(cls):
-            raise TypeError(f"{cls.__name__} must subclass AbstractNode[Inputs, Outputs] with concrete types")
-        if not any(f.name == "name" for f in dataclasses.fields(self)):  # pyright: ignore[reportArgumentType]
-            raise TypeError(f"{cls.__name__} must declare a `name: str` field")
+            raise TypeError(f"{cls.__name__} must subclass AbstractNode[Params, Inputs, Outputs] with concrete types")
+        init_fields = {f.name for f in dataclasses.fields(self) if f.init}  # pyright: ignore[reportArgumentType]
+        if init_fields != {"name", "params"}:
+            raise TypeError(f"{cls.__name__}: init fields must be exactly name and params (state is init=False); got {sorted(init_fields)}")
+        if not isinstance(self.params, cls.params_type):
+            raise TypeError(f"{cls.__name__}.params must be a {cls.params_type.__name__}, not {type(self.params).__name__}")
         if not self.name:
             raise TypeError(f"{cls.__name__}.name must be a non-empty string")
         ports = set(input_ports(cls.inputs))
@@ -104,7 +135,7 @@ class AbstractNode[I, O](Module, abc.ABC):
 
         Called at construction (to check the ports) and once per run, by the owner
         of time (`Schedule.of`). Return the trigger kinds in code; take the numbers
-        from the node's parameters.
+        from `self.params`.
         """
 
     @abc.abstractmethod
@@ -113,7 +144,7 @@ class AbstractNode[I, O](Module, abc.ABC):
 
         The runner calls it when `act` is due. It must be deterministic and free of
         side effects outside the node: no clock, no I/O, and randomness only when
-        seeded from the parameters, the state, or `act.t`.
+        seeded from the params, the state, or `act.t`.
         `inputs` holds what arrived since this node's previous step; `act.t` is
         the only time. The outputs are written after the step, stamped `act.t`.
         """

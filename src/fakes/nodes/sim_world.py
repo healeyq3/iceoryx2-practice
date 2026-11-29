@@ -73,16 +73,10 @@ class World:
     """State of charge, 0 (empty) to 1 (full)."""
 
 
-@register("fake.sim_world")
 @final
-@dataclass(slots=True)
-class SimWorld(AbstractNode[Inputs, Outputs]):
-    """The vehicle, the world and the sensor pipelines (sim only); see the module docstring.
-
-    Triggers: four Every periods (physics, ultrasonic, lidar, battery).
-    Each step integrates to t, writes the outputs whose period ticked, then
-    takes the newest actuation, which applies from t on.
-    """
+@dataclass(frozen=True, slots=True)
+class Params:
+    """The params of `SimWorld` (config sets them; frozen: `step` reads them only)."""
 
     physics_s: float = 0.02
     sensor_s: float = 0.1
@@ -101,35 +95,49 @@ class SimWorld(AbstractNode[Inputs, Outputs]):
     battery_drain_per_m: float = 0.0
     """Charge lost per metre driven (fraction/m)."""
     seed: int = 0
+
+
+@register("fake.sim_world")
+@final
+@dataclass(slots=True)
+class SimWorld(AbstractNode[Params, Inputs, Outputs]):
+    """The vehicle, the world and the sensor pipelines (sim only); see the module docstring.
+
+    Triggers: four Every periods (physics, ultrasonic, lidar, battery).
+    Each step integrates to t, writes the outputs whose period ticked, then
+    takes the newest actuation, which applies from t on.
+    """
+
     name: str = "sim_world"
+    params: Params = field(default_factory=Params)
     world: World = field(init=False)
     """State: the world now. Its start depends on the params, so `__post_init__` sets it."""
 
     def __post_init__(self) -> None:
-        self.world = World(position=(self.start_x_m, 0.0), charge=self.battery_initial)
+        self.world = World(position=(self.params.start_x_m, 0.0), charge=self.params.battery_initial)
 
     def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.core.abstract)
-        if self.start_x_m >= self.wall_x_m:
-            raise ValueError(f"{self.name}: start_x_m ({self.start_x_m}) must be before the wall ({self.wall_x_m})")
+        if self.params.start_x_m >= self.params.wall_x_m:
+            raise ValueError(f"{self.name}: start_x_m ({self.params.start_x_m}) must be before the wall ({self.params.wall_x_m})")
 
     @override
     def triggers(self) -> Triggers:
-        sensor = seconds(self.sensor_s)
+        sensor = seconds(self.params.sensor_s)
         return (
-            Every(seconds(self.physics_s), "physics"),
+            Every(seconds(self.params.physics_s), "physics"),
             Every(sensor, "ultrasonic"),
             Every(sensor, "lidar", offset=sensor // 2),
-            Every(seconds(self.battery_s), "battery"),
+            Every(seconds(self.params.battery_s), "battery"),
         )
 
     @override
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         t = act.t
         world = self.integrate(self.world, t)
-        wall = self.wall_x_m - world.position[0]
+        wall = self.params.wall_x_m - world.position[0]
         header = Header(t)
-        ultrasonic = max(0.0, wall + rng(self.seed, ULTRASONIC_NOISE, t).gauss(0.0, self.noise_m))
-        lidar = max(0.0, wall + rng(self.seed, LIDAR_NOISE, t).gauss(0.0, self.lidar_noise_m)) if wall <= self.lidar_range_m else math.inf
+        ultrasonic = max(0.0, wall + rng(self.params.seed, ULTRASONIC_NOISE, t).gauss(0.0, self.params.noise_m))
+        lidar = max(0.0, wall + rng(self.params.seed, LIDAR_NOISE, t).gauss(0.0, self.params.lidar_noise_m)) if wall <= self.params.lidar_range_m else math.inf
         out = Outputs(
             ultrasonic=(Distance(header, ultrasonic),) if act.ticked("ultrasonic") else (),
             lidar=(Distance(header, lidar),) if act.ticked("lidar") else (),
@@ -150,7 +158,7 @@ class SimWorld(AbstractNode[Inputs, Outputs]):
         vx, vy = vx + ax * dt, vy + ay * dt
         x, y = x + vx * dt, y + vy * dt
         moved = math.hypot(x - world.position[0], y - world.position[1])
-        charge = max(0.0, world.charge - self.battery_drain_per_s * dt - self.battery_drain_per_m * moved)
-        if x >= self.wall_x_m:  # crash: stop dead at the wall
-            return World(position=(self.wall_x_m, y), t=t, hit=True, charge=charge)
+        charge = max(0.0, world.charge - self.params.battery_drain_per_s * dt - self.params.battery_drain_per_m * moved)
+        if x >= self.params.wall_x_m:  # crash: stop dead at the wall
+            return World(position=(self.params.wall_x_m, y), t=t, hit=True, charge=charge)
         return World(position=(x, y), velocity=(vx, vy), acceleration=(ax, ay), t=t, charge=charge)

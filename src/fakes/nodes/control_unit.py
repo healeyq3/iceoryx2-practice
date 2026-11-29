@@ -72,11 +72,10 @@ class Outputs:
     """The commanded acceleration (m/s^2, local frame), on the control tick."""
 
 
-@register("fake.control_unit")
 @final
-@dataclass(slots=True)
-class FakeControlUnit(AbstractNode[Inputs, Outputs]):
-    """The control unit (computer 2, sim only); the module docstring has the triggers and rules."""
+@dataclass(frozen=True, slots=True)
+class Params:
+    """The params of `FakeControlUnit` (config sets them; frozen: `step` reads them only)."""
 
     control_s: float = 0.02  # 50 Hz: state to the MU at 50 Hz (R-N-01)
     heartbeat_s: float = 1.0
@@ -90,7 +89,16 @@ class FakeControlUnit(AbstractNode[Inputs, Outputs]):
     position_noise_m: float = 0.05
     velocity_noise_mps: float = 0.02
     seed: int = 0
+
+
+@register("fake.control_unit")
+@final
+@dataclass(slots=True)
+class FakeControlUnit(AbstractNode[Params, Inputs, Outputs]):
+    """The control unit (computer 2, sim only); the module docstring has the triggers and rules."""
+
     name: str = "control_unit"
+    params: Params = field(default_factory=Params)
 
     # --- state ---
     seq: int = field(default=0, init=False)
@@ -116,9 +124,9 @@ class FakeControlUnit(AbstractNode[Inputs, Outputs]):
     def triggers(self) -> Triggers:
         return (
             OnWrite("uplink"),
-            Every(seconds(self.control_s), "control"),
-            Every(seconds(self.heartbeat_s), "heartbeat"),
-            Deadline("uplink", seconds(self.heartbeat_timeout_s)),
+            Every(seconds(self.params.control_s), "control"),
+            Every(seconds(self.params.heartbeat_s), "heartbeat"),
+            Deadline("uplink", seconds(self.params.heartbeat_timeout_s)),
         )
 
     @override
@@ -180,8 +188,8 @@ class FakeControlUnit(AbstractNode[Inputs, Outputs]):
         match self.executed():
             case Maneuver.FOLLOW_GUIDANCE:
                 return self.setpoint
-            case Maneuver.LEAVE_BASE if self.travelled(truth) < self.leave_distance_m:
-                return (self.leave_speed_mps, 0.0)
+            case Maneuver.LEAVE_BASE if self.travelled(truth) < self.params.leave_distance_m:
+                return (self.params.leave_speed_mps, 0.0)
             case _:
                 return (0.0, 0.0)
 
@@ -194,7 +202,7 @@ class FakeControlUnit(AbstractNode[Inputs, Outputs]):
         stopped = norm(vec(truth.velocity)) < STOPPED_MPS
         match self.executed():
             case Maneuver.LEAVE_BASE:
-                return stopped and self.travelled(truth) >= self.leave_distance_m
+                return stopped and self.travelled(truth) >= self.params.leave_distance_m
             case Maneuver.PARK:
                 return stopped
             case _:
@@ -204,13 +212,13 @@ class FakeControlUnit(AbstractNode[Inputs, Outputs]):
         """The acceleration (m/s^2): proportional on velocity error, limited to max_accel (brake_decel when braking)."""
         target, velocity = self.target(truth), vec(truth.velocity)
         error = (target[0] - velocity[0], target[1] - velocity[1])
-        limit = self.brake_decel_mps2 if self.braking else self.max_accel_mps2
-        return clamp_norm((self.gain_per_s * error[0], self.gain_per_s * error[1]), limit)
+        limit = self.params.brake_decel_mps2 if self.braking else self.params.max_accel_mps2
+        return clamp_norm((self.params.gain_per_s * error[0], self.params.gain_per_s * error[1]), limit)
 
     def estimate(self, truth: VehicleState) -> VehicleState:
         """The state sent to the MU: the truth plus seeded Gaussian noise, with the truth's stamp."""
-        r = rng(self.seed, ESTIMATE_NOISE, truth.header.stamp_ns)
-        p, v = self.position_noise_m, self.velocity_noise_mps
+        r = rng(self.params.seed, ESTIMATE_NOISE, truth.header.stamp_ns)
+        p, v = self.params.position_noise_m, self.params.velocity_noise_mps
         return VehicleState(
             Header(truth.header.stamp_ns),
             (truth.position[0] + r.gauss(0.0, p), truth.position[1] + r.gauss(0.0, p)),

@@ -1,6 +1,6 @@
 # Nodes keep their own state
 
-Decided 2026-11-29 (branch `stateful-nodes`). Before: `(state', outputs) = node.step(state, inputs, act)`, with `init()` and the state held by the runner. Now: `outputs = node.step(inputs, act)`, and the node keeps its state.
+Decided 2026-11-29 (branch `stateful-nodes`). Before: `(state', outputs) = node.step(state, inputs, act)`, with `init()` and the state held by the runner. Now: `outputs = node.step(inputs, act)`, and the node keeps its state; its params are a frozen `Params` dataclass at `self.params`.
 
 ## Why
 
@@ -12,8 +12,9 @@ Decided 2026-11-29 (branch `stateful-nodes`). Before: `(state', outputs) = node.
 
 | Rule | Where |
 |---|---|
-| Params are init fields; the config sets them, and `step` only reads them. | every node |
-| State is fields with `field(..., init=False)`; the config cannot set them (`config._params` skips them). | every stateful node |
+| Params are a frozen dataclass `Params`, held at `self.params`. The config builds it; `step` reads it. Writing a param fails at runtime (`FrozenInstanceError`) and in the type checker. A node with no params uses `NoParams`. | every node, `core/node.py` |
+| A node's only init fields are `name` and `params`. `AbstractNode.__check_init__` rejects any other, so state cannot be set from outside; `__init_subclass__` rejects a non-frozen Params. | `core/node.py`, `tests/test_graph.py` |
+| State is fields with `field(..., init=False)`. The config checks params against the Params fields only. | every stateful node, `system/config.py` |
 | A state whose start depends on params is set in the node's own `__post_init__`. | `fakes/nodes/sim_world.py` |
 | A node with no state stays `frozen=True`, so "no state" is visible in its type. | `nodes/guidance/trajectory.py` |
 | The graph holds the recipe, not a node: `Instance(name, node_type, params, wiring)`. Each runner and each replay calls `Instance.make()`. So no two runs share a node. | `system/graph.py`, `runtime/runner.py`, `record/replay.py` |
@@ -25,7 +26,7 @@ Every node is due at t0 (the `Start` cause), so the first wave holds every node.
 
 ## What we gave up
 
-- **Params can be mutated**: a non-frozen dataclass allows `self.threshold_m = 9` in `step`. That is a convention now, not a type. A nested frozen `Params` would enforce it, at the cost of `self.p.threshold_m` everywhere.
+- **Shorter names**: a param is `self.params.threshold_m`, not `self.threshold_m`. That is the cost of making params read-only by type.
 - **Free snapshots**: a state was an immutable value that could be kept, compared or forked. Nothing used it. A mid-run checkpoint (for a what-if from step k) would need `copy.deepcopy(node)` or a `snapshot()`. Replay starts from construction, so it does not need one.
 - **Tests set a state directly** less easily: they drive the node to it, or set its fields (`mission.phase = ...` in `tests/test_nodes.py`).
 
@@ -33,3 +34,7 @@ Every node is due at t0 (the `Start` cause), so the first wave holds every node.
 
 - **Two runs sharing a node.** Removed by construction: no node object lives in the graph. Test: `tests/test_sim.py::test_two_runs_of_one_graph_share_no_node_state`.
 - **A mutable state value leaking through an output** (a list kept in `self` and also returned). Outputs are tuples of messages; both transports copy on write; a node's commit comes before its next step in every mode.
+
+## A typing hole found on the way
+
+`CheckInitMeta.__call__` (`core/abstract.py`) returned `Any`. For a metaclass `__call__`, the type checker uses that return type for every constructor, so every `Module` instance was `Any` and constructor arguments were not checked. Fixed: it is typed `(cls: type[T], ...) -> T`, so the class's own `__init__` signature applies. The fix found only the stale test calls of this change, plus `Instance.make()`, which now relies on the abstract `AbstractNode.__init__(name, params)`.

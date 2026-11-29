@@ -39,16 +39,24 @@ class Outputs:
     """OBSTACLE_TOO_CLOSE when a sample engages the brake (not on a sensor timeout)."""
 
 
-@register("safety.emergency_brake")
 @final
-@dataclass(slots=True)
-class EmergencyBrake(AbstractNode[Inputs, Outputs]):
-    """The emergency brake (R-F-04, R-N-02); the module docstring has the rules."""
+@dataclass(frozen=True, slots=True)
+class Params:
+    """The params of `EmergencyBrake` (config sets them; frozen: `step` reads them only)."""
 
     threshold_m: float = 5.0
     """A sample nearer than this engages the brake (m)."""
     timeout_s: float = 0.25  # 2.5 periods of the 10 Hz ultrasonic sensor
+
+
+@register("safety.emergency_brake")
+@final
+@dataclass(slots=True)
+class EmergencyBrake(AbstractNode[Params, Inputs, Outputs]):
+    """The emergency brake (R-F-04, R-N-02); the module docstring has the rules."""
+
     name: str = "emergency_brake"
+    params: Params = field(default_factory=Params)
     seen: bool = field(default=False, init=False)
     """State: a sample has arrived. From then on a silent sensor engages the brake."""
     engaged: bool = field(default=False, init=False)
@@ -56,7 +64,7 @@ class EmergencyBrake(AbstractNode[Inputs, Outputs]):
 
     @override
     def triggers(self) -> Triggers:
-        return (OnWrite("distance"), Deadline("distance", seconds(self.timeout_s)))
+        return (OnWrite("distance"), Deadline("distance", seconds(self.params.timeout_s)))
 
     @override
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
@@ -64,7 +72,7 @@ class EmergencyBrake(AbstractNode[Inputs, Outputs]):
         self.seen = self.seen or bool(inputs.distance)
         if self.engaged:
             return Outputs()
-        close = [d.distance_m for d in inputs.distance if d.distance_m < self.threshold_m]
+        close = [d.distance_m for d in inputs.distance if d.distance_m < self.params.threshold_m]
         if close:
             self.engaged = True
             return Outputs((BrakeCommand(Header(act.t), True, close[0]),), frozenset({Alarm.OBSTACLE_TOO_CLOSE}))

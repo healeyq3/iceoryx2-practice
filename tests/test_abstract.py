@@ -63,6 +63,9 @@ def test_implementation_is_final_slotted_and_nominal(obj: object, interface: typ
 
 
 def test_interfaces_cannot_be_instantiated() -> None:
+    def make(interface: type[Module]) -> Module:
+        return interface()  # pyright: ignore[reportAbstractUsage]  # the test: it must raise
+
     for interface in (AbstractClock, AbstractTransport, AbstractStreamReader, AbstractEventWriter, AbstractServer):
         with pytest.raises(TypeError, match="abstract"):
-            _ = interface()  # pyright: ignore[reportAbstractUsage]
+            _ = make(interface)

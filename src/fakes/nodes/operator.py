@@ -39,17 +39,25 @@ class Outputs:
     """The next script entry or retry, whichever is first. None: neither."""
 
 
-@register("fake.operator")
 @final
-@dataclass(slots=True)
-class FakeOperator(AbstractNode[Inputs, Outputs]):
-    """A scripted operator (computer 3, sim only); see the module docstring."""
+@dataclass(frozen=True, slots=True)
+class Params:
+    """The params of `FakeOperator` (config sets them; frozen: `step` reads them only)."""
 
     script: str = ""
     """`"<seconds after start> <command> [args]; ..."` (fakes.operator.parse_script)."""
     retry_s: float = 1.0  # a slow, lossy link: retry rarely
     heartbeat_s: float = 1.0
+
+
+@register("fake.operator")
+@final
+@dataclass(slots=True)
+class FakeOperator(AbstractNode[Params, Inputs, Outputs]):
+    """A scripted operator (computer 3, sim only); see the module docstring."""
+
     name: str = "operator"
+    params: Params = field(default_factory=Params)
 
     # --- state ---
     link: OperatorState = field(default_factory=OperatorState, init=False)
@@ -60,20 +68,20 @@ class FakeOperator(AbstractNode[Inputs, Outputs]):
     """Index into the script of the next order to send."""
 
     def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.core.abstract)
-        _ = parse_script(self.script)  # a bad script fails at config load
+        _ = parse_script(self.params.script)  # a bad script fails at config load
 
     @override
     def triggers(self) -> Triggers:
-        return (OnWrite("downlink"), Every(seconds(self.heartbeat_s), "heartbeat"))
+        return (OnWrite("downlink"), Every(seconds(self.params.heartbeat_s), "heartbeat"))
 
     @override
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         t = act.t
         if act.started:
             self.start = t
-        script = parse_script(self.script)
+        script = parse_script(self.params.script)
         due = [order for at, order in script[self.next_order :] if self.start + seconds(at) <= t]
-        self.link, frames, _events = step(self.link, inputs.downlink, due, t, retry_s=self.retry_s, beat=act.ticked("heartbeat"))
+        self.link, frames, _events = step(self.link, inputs.downlink, due, t, retry_s=self.params.retry_s, beat=act.ticked("heartbeat"))
         self.next_order += len(due)
         wakes = [p.due for p in self.link.outbox.pending if p.due > t]
         if self.next_order < len(script):

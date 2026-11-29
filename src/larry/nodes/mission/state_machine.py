@@ -159,16 +159,10 @@ class Seen:
         return Seen(vec(vehicle.position), norm(vec(vehicle.velocity)))
 
 
-@register("mission.state_machine")
 @final
-@dataclass(slots=True)
-class MissionStateMachine(AbstractNode[Inputs, Outputs]):
-    """The mission node (R-F-06, R-F-08): the phase, the guidance authority, and command verdicts.
-
-    Triggers: OnWrite on every input; see the module docstring for the order of one step.
-    Reads operator commands, vehicle state, CU status, link status and alarms.
-    Writes `Mission` and `ManeuverRequest` on change, and one verdict per command.
-    """
+@dataclass(frozen=True, slots=True)
+class Params:
+    """The params of `MissionStateMachine` (config sets them; frozen: `step` reads them only)."""
 
     base_x_m: float = 0.0
     """Base location, x (m, local frame)."""
@@ -176,7 +170,21 @@ class MissionStateMachine(AbstractNode[Inputs, Outputs]):
     """Base location, y (m, local frame)."""
     arrive_radius_m: float = 0.5
     arrive_speed_mps: float = 0.2
+
+
+@register("mission.state_machine")
+@final
+@dataclass(slots=True)
+class MissionStateMachine(AbstractNode[Params, Inputs, Outputs]):
+    """The mission node (R-F-06, R-F-08): the phase, the guidance authority, and command verdicts.
+
+    Triggers: OnWrite on every input; see the module docstring for the order of one step.
+    Reads operator commands, vehicle state, CU status, link status and alarms.
+    Writes `Mission` and `ManeuverRequest` on change, and one verdict per command.
+    """
+
     name: str = "mission"
+    params: Params = field(default_factory=Params)
 
     # --- state ---
     phase: Phase = field(default=Phase.IDLE_AT_BASE, init=False)
@@ -196,7 +204,7 @@ class MissionStateMachine(AbstractNode[Inputs, Outputs]):
     @property
     def base(self) -> Vec:
         """The base location (m, local frame)."""
-        return (self.base_x_m, self.base_y_m)
+        return (self.params.base_x_m, self.params.base_y_m)
 
     @override
     def triggers(self) -> Triggers:
@@ -277,8 +285,8 @@ class MissionStateMachine(AbstractNode[Inputs, Outputs]):
 
     def arrived(self, seen: Seen, goal: Vec) -> bool:
         """Within `arrive_radius_m` of `goal` and slower than `arrive_speed_mps`. False with no position."""
-        near = seen.position is not None and distance(seen.position, goal) < self.arrive_radius_m
-        return near and seen.speed < self.arrive_speed_mps
+        near = seen.position is not None and distance(seen.position, goal) < self.params.arrive_radius_m
+        return near and seen.speed < self.params.arrive_speed_mps
 
     def goal(self) -> Vec | None:
         """The target of the current leg: the task in DRIVE_TO_TASK, the base in RETURN_TO_BASE, else None."""

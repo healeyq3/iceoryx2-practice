@@ -6,6 +6,7 @@ import pytest
 
 from fakes.nodes.link import Inputs as LinkIn
 from fakes.nodes.link import Link
+from fakes.nodes.link import Params as LinkParams
 from larry.core.clock import NS_PER_S
 from larry.mavlink.codec import to_frame
 from larry.messages import (
@@ -26,6 +27,7 @@ from larry.nodes.safety.emergency_brake import Inputs as BrakeIn
 from larry.nodes.mission.state_machine import MissionStateMachine, Seen
 from larry.nodes.perception.obstacle_fusion import Inputs as FusionIn
 from larry.nodes.perception.obstacle_fusion import ObstacleFusion
+from larry.nodes.perception.obstacle_fusion import Params as FusionParams
 from larry.nodes.guidance.trajectory import Inputs as TrajIn
 from larry.nodes.guidance.trajectory import Trajectory, along
 from larry.core.ports import Latest
@@ -66,7 +68,7 @@ def test_brake_on_silence_only_after_a_first_sample() -> None:
 
 
 def test_fusion_takes_the_nearest_fresh_reading_and_goes_unknown_when_stale() -> None:
-    fusion = ObstacleFusion(max_age_s=0.25)
+    fusion = ObstacleFusion(params=FusionParams(max_age_s=0.25))
     out = fusion.step(FusionIn((Distance(Header(1 * S), 8.0),), (Distance(Header(1 * S), 6.0),)), act(1, Wrote("lidar")))
     assert out.obstacle is not None and (out.obstacle.distance_m, out.obstacle.sources) == (6.0, 3)
     out = fusion.step(FusionIn((), ()), act(1.3, Missed("lidar")))
@@ -141,7 +143,7 @@ def test_link_delays_drops_and_is_reproducible() -> None:
     frames = tuple(to_frame(bytes([i]), 0) for i in range(20))
 
     def deliver() -> tuple[int, list[int]]:
-        link = Link(latency_s=0.1, jitter_s=0.05, loss=0.5, seed=3)  # a fresh link per run
+        link = Link(params=LinkParams(latency_s=0.1, jitter_s=0.05, loss=0.5, seed=3))  # a fresh link per run
         out = link.step(LinkIn(frames), act(0, START, Wrote("tx")))
         assert out.rx == () and out.wake is not None and out.wake >= round(0.1 * S)
         got: list[int] = []

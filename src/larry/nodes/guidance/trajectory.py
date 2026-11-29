@@ -17,7 +17,7 @@ latest path, vehicle state, obstacle picture and mission (State inputs).
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, final, override
 
 from larry.core.clock import Time, seconds
@@ -83,15 +83,10 @@ class Outputs:
     """One velocity setpoint (m/s, local frame) per step with authority; empty without."""
 
 
-@register("guidance.trajectory")
 @final
 @dataclass(frozen=True, slots=True)
-class Trajectory(AbstractNode[Inputs, Outputs]):
-    """Velocity setpoints along the path (R-F-03, R-N-01); the module docstring has the rules.
-
-    Stateless (so frozen). Triggers: Every 1/`rate_hz`: guidance is periodic, so it does
-    not react to each vehicle state.
-    """
+class Params:
+    """The params of `Trajectory` (config sets them; frozen: `step` reads them only)."""
 
     rate_hz: float = 10.0
     cruise_mps: float = 2.0
@@ -101,11 +96,24 @@ class Trajectory(AbstractNode[Inputs, Outputs]):
     obstacle_margin_m: float = 2.0
     obstacle_decel_mps2: float = 0.5
     max_age_s: float = 0.5  # older vehicle state or obstacle picture is stale
+
+
+@register("guidance.trajectory")
+@final
+@dataclass(frozen=True, slots=True)
+class Trajectory(AbstractNode[Params, Inputs, Outputs]):
+    """Velocity setpoints along the path (R-F-03, R-N-01); the module docstring has the rules.
+
+    Stateless (so frozen). Triggers: Every 1/`rate_hz`: guidance is periodic, so it does
+    not react to each vehicle state.
+    """
+
     name: str = "trajectory"
+    params: Params = field(default_factory=Params)
 
     @override
     def triggers(self) -> Triggers:
-        return (Every(seconds(1.0 / self.rate_hz)),)
+        return (Every(seconds(1.0 / self.params.rate_hz)),)
 
     @override
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
@@ -120,11 +128,11 @@ class Trajectory(AbstractNode[Inputs, Outputs]):
         if vehicle is None or not self.fresh(vehicle.header.stamp_ns, t) or path is None or not path.valid:
             return (0.0, 0.0)  # hold
         position, goal = vec(vehicle.position), vec(path.goal)
-        direction = along(vec(path.start), goal, position, self.lookahead_m)
-        speed = speed_to(distance(position, goal), self.cruise_mps, self.decel_mps2, self.approach_gain_per_s)
+        direction = along(vec(path.start), goal, position, self.params.lookahead_m)
+        speed = speed_to(distance(position, goal), self.params.cruise_mps, self.params.decel_mps2, self.params.approach_gain_per_s)
         ahead = obstacle.distance_m if obstacle is not None and self.fresh(obstacle.header.stamp_ns, t) else math.nan
-        return limit_forward((direction[0] * speed, direction[1] * speed), ahead, self.obstacle_margin_m, self.obstacle_decel_mps2)
+        return limit_forward((direction[0] * speed, direction[1] * speed), ahead, self.params.obstacle_margin_m, self.params.obstacle_decel_mps2)
 
     def fresh(self, stamp: Time, t: Time) -> bool:
         """Is a message stamped `stamp` at most `max_age_s` old at t?"""
-        return t - stamp <= seconds(self.max_age_s)
+        return t - stamp <= seconds(self.params.max_age_s)

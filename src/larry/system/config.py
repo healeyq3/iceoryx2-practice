@@ -141,11 +141,11 @@ _SCALARS: dict[type, tuple[type, ...]] = {int: (int,), float: (float, int), str:
 
 
 def _params(where: str, cls: type, params: Table) -> Table:
-    """Check params against the node's dataclass fields: names, types, required.
+    """Check params against the fields of the node's Params dataclass: names, types, required.
 
     Returns the params with ints converted to float where the field is a float.
     """
-    settable = {f.name: f for f in dataclasses.fields(cls) if f.init and f.name != "name"}
+    settable = {f.name: f for f in dataclasses.fields(cls)}
     hints = get_type_hints(cls)
     if unknown := sorted(set(params) - set(settable)):
         raise ConfigError(f"{where}: unknown params {unknown}; {cls.__name__} takes {sorted(settable)}")
@@ -176,7 +176,7 @@ def _instances(data: Table) -> tuple[Instance, ...]:
         if node["kind"] not in registry:
             raise ConfigError(f"{where}.kind: unknown kind {node['kind']!r}; registered: {sorted(registry)}")
         cls = registry[node["kind"]]
-        params = _params(f"{where}.params", cls, _table(f"{where}.params", node.get("params", {})))
+        params = _params(f"{where}.params", cls.params_type, _table(f"{where}.params", node.get("params", {})))
         wiring = _table(f"{where}.wiring", node.get("wiring", {}))
         inst = Instance(name, cls, params, {str(k): str(v) for k, v in wiring.items()})
         _ = inst.triggers  # makes a node once: its own checks (__check_init__) run at load

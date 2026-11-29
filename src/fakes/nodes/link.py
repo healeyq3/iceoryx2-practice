@@ -52,14 +52,10 @@ class InFlight:
     frame: MavlinkFrame
 
 
-@register("fake.link")
 @final
-@dataclass(slots=True)
-class Link(AbstractNode[Inputs, Outputs]):
-    """One direction of a link (sim only); see the module docstring.
-
-    Triggers: OnWrite tx (a frame to send), and WakeAt (the next arrival).
-    """
+@dataclass(frozen=True, slots=True)
+class Params:
+    """The params of `Link` (config sets them; frozen: `step` reads them only)."""
 
     latency_s: float = 0.005
     """Fixed delay of every frame (s)."""
@@ -67,14 +63,26 @@ class Link(AbstractNode[Inputs, Outputs]):
     """Extra delay, uniform in [0, jitter_s) (s)."""
     loss: float = 0.0  # probability that a frame is lost
     seed: int = 0
+
+
+@register("fake.link")
+@final
+@dataclass(slots=True)
+class Link(AbstractNode[Params, Inputs, Outputs]):
+    """One direction of a link (sim only); see the module docstring.
+
+    Triggers: OnWrite tx (a frame to send), and WakeAt (the next arrival).
+    """
+
     name: str = "link"
+    params: Params = field(default_factory=Params)
     flying: list[InFlight] = field(default_factory=list[InFlight], init=False)
     """State: the frames in flight, sorted by arrival."""
     sent: int = field(default=0, init=False)
     """State: the count of frames sent (lost ones too): it seeds each frame's draws."""
 
     def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.core.abstract)
-        if not 0.0 <= self.loss < 1.0 or self.latency_s <= 0.0 or self.jitter_s < 0.0:
+        if not 0.0 <= self.params.loss < 1.0 or self.params.latency_s <= 0.0 or self.params.jitter_s < 0.0:
             raise ValueError(f"{self.name}: need 0 <= loss < 1, latency_s > 0, jitter_s >= 0")
 
     @override
@@ -85,9 +93,9 @@ class Link(AbstractNode[Inputs, Outputs]):
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         for frame in inputs.tx:
             # One generator per frame: the draws depend on (t, frame count) only, so a run replays exactly.
-            r = rng(self.seed, LINK_NOISE, act.t, self.sent)
-            lost = r.random() < self.loss
-            delay = seconds(self.latency_s + self.jitter_s * r.random())
+            r = rng(self.params.seed, LINK_NOISE, act.t, self.sent)
+            lost = r.random() < self.params.loss
+            delay = seconds(self.params.latency_s + self.params.jitter_s * r.random())
             if not lost:
                 self.flying.append(InFlight(act.t + delay, self.sent, frame))
             self.sent += 1

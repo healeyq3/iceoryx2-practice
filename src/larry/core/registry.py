@@ -6,8 +6,8 @@ break configs.
 
     @register("safety.emergency_brake")
     @final
-    @dataclass(frozen=True, slots=True)
-    class EmergencyBrake(AbstractNode[State, Inputs, Outputs]): ...
+    @dataclass(slots=True)
+    class EmergencyBrake(AbstractNode[Params, Inputs, Outputs]): ...
 """
 
 from collections.abc import Callable
@@ -15,7 +15,7 @@ from typing import Any
 
 from larry.core.node import AbstractNode
 
-type NodeClass = type[AbstractNode[Any, Any]]
+type NodeClass = type[AbstractNode[Any, Any, Any]]
 
 _KINDS: dict[str, NodeClass] = {}
 """Kind key -> node class. Filled by `register` at import time."""

@@ -7,7 +7,7 @@ from typing import Annotated, Any, final, override
 
 from larry.core.clock import Time
 from larry.messages import Alarm, BrakeCommand, CommandResult, CommandVerdict, Distance, Header, Mission, OperatorCommand
-from larry.core.node import AbstractNode
+from larry.core.node import AbstractNode, NoParams
 from larry.core.ports import (
     EventIn,
     EventOut,
@@ -37,7 +37,7 @@ def distance(t: Time, m: float) -> Distance:
     return Distance(Header(t), m)
 
 
-def instance(node_type: type[AbstractNode[Any, Any]], wiring: dict[str, str], **params: Any) -> Instance:
+def instance(node_type: type[AbstractNode[Any, Any, Any]], wiring: dict[str, str], **params: Any) -> Instance:
     """An Instance for a test graph; the name is `params["name"]`, else the class's default name."""
     default = next(f.default for f in dataclasses.fields(node_type) if f.name == "name")  # pyright: ignore[reportArgumentType]
     name = str(params.pop("name", default))
@@ -59,27 +59,32 @@ class SensorOut:
     distance: Annotated[tuple[Distance, ...], StreamOut(Distance)] = ()
 
 
-@register("test.sensor")
 @final
-@dataclass(slots=True)
-class Sensor(AbstractNode[NoInputs, SensorOut]):
-    """Every period: distance = start_m - k * step_m (k counts its ticks)."""
-
+@dataclass(frozen=True, slots=True)
+class SensorParams:
     period_ns: int = 100 * MS
     start_m: float = 10.0
     step_m: float = 1.0
+
+
+@register("test.sensor")
+@final
+@dataclass(slots=True)
+class Sensor(AbstractNode[SensorParams, NoInputs, SensorOut]):
+    """Every period: distance = start_m - k * step_m (k counts its ticks)."""
     name: str = "sensor"
+    params: SensorParams = field(default_factory=SensorParams)
     ticks: int = field(default=0, init=False)
 
     @override
     def triggers(self) -> Triggers:
-        return (Every(self.period_ns),)
+        return (Every(self.params.period_ns),)
 
     @override
     def step(self, _inputs: NoInputs, act: Activation, /) -> SensorOut:
         if not act.ticked():
             return SensorOut()
-        out = SensorOut((distance(act.t, self.start_m - self.ticks * self.step_m),))
+        out = SensorOut((distance(act.t, self.params.start_m - self.ticks * self.params.step_m),))
         self.ticks += 1
         return out
 
@@ -97,20 +102,25 @@ class BrakeOut:
     alarms: Annotated[frozenset[Alarm], EventOut(Alarm)] = frozenset()
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class BrakeParams:
+    threshold_m: float = 5.0
+    timeout_ns: int = 250 * MS
+
+
 @register("test.brake")
 @final
 @dataclass(slots=True)
-class Brake(AbstractNode[BrakeIn, BrakeOut]):
+class Brake(AbstractNode[BrakeParams, BrakeIn, BrakeOut]):
     """Engage once when distance < threshold, or when distance stops coming."""
-
-    threshold_m: float = 5.0
-    timeout_ns: int = 250 * MS
     name: str = "brake"
+    params: BrakeParams = field(default_factory=BrakeParams)
     engaged: bool = field(default=False, init=False)
 
     @override
     def triggers(self) -> Triggers:
-        return (OnWrite("distance"), Deadline("distance", self.timeout_ns))
+        return (OnWrite("distance"), Deadline("distance", self.params.timeout_ns))
 
     @override
     def step(self, inputs: BrakeIn, act: Activation, /) -> BrakeOut:
@@ -119,7 +129,7 @@ class Brake(AbstractNode[BrakeIn, BrakeOut]):
         if act.missed("distance"):
             self.engaged = True
             return BrakeOut((BrakeCommand(Header(act.t), True, math.nan),))
-        close = [d for d in inputs.distance if d.distance_m < self.threshold_m]
+        close = [d for d in inputs.distance if d.distance_m < self.params.threshold_m]
         if close:
             self.engaged = True
             return BrakeOut((BrakeCommand(Header(act.t), True, close[0].distance_m),), frozenset({Alarm.OBSTACLE_TOO_CLOSE}))
@@ -135,29 +145,34 @@ class PhaseOut:
     mission: Annotated[Mission | None, StateOut(Mission)] = None
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class PhasesParams:
+    period_ns: int = 100 * MS
+    write_every: int = 2
+
+
 @register("test.phases")
 @final
 @dataclass(slots=True)
-class Phases(AbstractNode[NoInputs, PhaseOut]):
+class Phases(AbstractNode[PhasesParams, NoInputs, PhaseOut]):
     """Writes Mission.phase = k on every `write_every`-th tick only."""
-
-    period_ns: int = 100 * MS
-    write_every: int = 2
     name: str = "phases"
+    params: PhasesParams = field(default_factory=PhasesParams)
     ticks: int = field(default=0, init=False)
 
     @override
     def triggers(self) -> Triggers:
-        return (Every(self.period_ns),)
+        return (Every(self.params.period_ns),)
 
     @override
     def step(self, _inputs: NoInputs, act: Activation, /) -> PhaseOut:
         if not act.ticked():
             return PhaseOut()
         self.ticks += 1
-        if self.ticks % self.write_every:
+        if self.ticks % self.params.write_every:
             return PhaseOut()
-        return PhaseOut(Mission(Header(act.t), self.ticks // self.write_every))
+        return PhaseOut(Mission(Header(act.t), self.ticks // self.params.write_every))
 
 
 @final
@@ -172,19 +187,24 @@ class Nothing:
     pass
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class WatchParams:
+    period_ns: int = 100 * MS
+    on_write: bool = False
+
+
 @register("test.watch")
 @final
 @dataclass(frozen=True, slots=True)
-class Watch(AbstractNode[WatchIn, Nothing]):
+class Watch(AbstractNode[WatchParams, WatchIn, Nothing]):
     """Reads the state on its own period (no OnWrite): sees `changed` only when it changed."""
-
-    period_ns: int = 100 * MS
-    on_write: bool = False
     name: str = "watch"
+    params: WatchParams = field(default_factory=WatchParams)
 
     @override
     def triggers(self) -> Triggers:
-        return (OnWrite("mission"),) if self.on_write else (Every(self.period_ns),)
+        return (OnWrite("mission"),) if self.params.on_write else (Every(self.params.period_ns),)
 
     @override
     def step(self, _inputs: WatchIn, _act: Activation, /) -> Nothing:
@@ -203,8 +223,9 @@ class AlarmIn:
 @register("test.alarm_log")
 @final
 @dataclass(frozen=True, slots=True)
-class AlarmLog(AbstractNode[AlarmIn, Nothing]):
+class AlarmLog(AbstractNode[NoParams, AlarmIn, Nothing]):
     name: str = "alarm_log"
+    params: NoParams = field(default_factory=NoParams)
 
     @override
     def triggers(self) -> Triggers:
@@ -221,23 +242,28 @@ class RaiseOut:
     alarms: Annotated[frozenset[Alarm], EventOut(Alarm)] = frozenset()
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class RaiserParams:
+    period_ns: int = 100 * MS
+    alarm: int = 2
+
+
 @register("test.raiser")
 @final
 @dataclass(frozen=True, slots=True)
-class Raiser(AbstractNode[NoInputs, RaiseOut]):
+class Raiser(AbstractNode[RaiserParams, NoInputs, RaiseOut]):
     """Raises `alarm` on every tick."""
-
-    period_ns: int = 100 * MS
-    alarm: int = 2
     name: str = "raiser"
+    params: RaiserParams = field(default_factory=RaiserParams)
 
     @override
     def triggers(self) -> Triggers:
-        return (Every(self.period_ns),)
+        return (Every(self.params.period_ns),)
 
     @override
     def step(self, _inputs: NoInputs, act: Activation, /) -> RaiseOut:
-        return RaiseOut(frozenset({Alarm(self.alarm)}) if act.ticked() else frozenset())
+        return RaiseOut(frozenset({Alarm(self.params.alarm)}) if act.ticked() else frozenset())
 
 
 # --- a zero-delay loop ---------------------------------------------------------------------
@@ -258,10 +284,10 @@ class EchoOut:
 @register("test.echo")
 @final
 @dataclass(frozen=True, slots=True)
-class Echo(AbstractNode[EchoIn, EchoOut]):
+class Echo(AbstractNode[NoParams, EchoIn, EchoOut]):
     """Writes on every step, also at the start: two of them in a ring never leave t0."""
-
     name: str = "echo"
+    params: NoParams = field(default_factory=NoParams)
 
     @override
     def triggers(self) -> Triggers:
@@ -287,19 +313,24 @@ class ClientOut:
     commands: Annotated[tuple[Outgoing[OperatorCommand], ...], RequestOut(OperatorCommand, CommandVerdict)] = ()
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class ClientParams:
+    period_ns: int = 100 * MS
+
+
 @register("test.client")
 @final
 @dataclass(slots=True)
-class Client(AbstractNode[ClientIn, ClientOut]):
+class Client(AbstractNode[ClientParams, ClientIn, ClientOut]):
     """Sends command k (kind = k % 2) every period; steps again on each reply."""
-
-    period_ns: int = 100 * MS
     name: str = "client"
+    params: ClientParams = field(default_factory=ClientParams)
     sent: int = field(default=0, init=False)
 
     @override
     def triggers(self) -> Triggers:
-        return (Every(self.period_ns), OnWrite("verdicts"))
+        return (Every(self.params.period_ns), OnWrite("verdicts"))
 
     @override
     def step(self, _inputs: ClientIn, act: Activation, /) -> ClientOut:
@@ -322,14 +353,19 @@ class ServerOut:
     verdicts: Annotated[tuple[Reply[CommandVerdict], ...], ReplyOut(CommandVerdict)] = ()
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class ServerParams:
+    forget: bool = False
+
+
 @register("test.server")
 @final
 @dataclass(frozen=True, slots=True)
-class Server(AbstractNode[ServerIn, ServerOut]):
+class Server(AbstractNode[ServerParams, ServerIn, ServerOut]):
     """Accepts even kinds, rejects odd ones. `forget` drops replies (a contract error)."""
-
-    forget: bool = False
     name: str = "server"
+    params: ServerParams = field(default_factory=ServerParams)
 
     @override
     def triggers(self) -> Triggers:
@@ -337,7 +373,7 @@ class Server(AbstractNode[ServerIn, ServerOut]):
 
     @override
     def step(self, inputs: ServerIn, act: Activation, /) -> ServerOut:
-        if self.forget:
+        if self.params.forget:
             return ServerOut()
         replies = tuple(
             Reply(
@@ -362,14 +398,19 @@ class WakeOut:
     wake: Annotated[Time | None, WakeAt()] = None
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class WakerParams:
+    base_ns: int = 10 * MS
+
+
 @register("test.waker")
 @final
 @dataclass(slots=True)
-class Waker(AbstractNode[NoInputs, WakeOut]):
+class Waker(AbstractNode[WakerParams, NoInputs, WakeOut]):
     """Asks to be woken after 1, 2, 3, ... times `base_ns` (no periodic trigger)."""
-
-    base_ns: int = 10 * MS
     name: str = "waker"
+    params: WakerParams = field(default_factory=WakerParams)
     steps: int = field(default=0, init=False)
 
     @override
@@ -379,4 +420,4 @@ class Waker(AbstractNode[NoInputs, WakeOut]):
     @override
     def step(self, _inputs: NoInputs, act: Activation, /) -> WakeOut:
         self.steps += 1
-        return WakeOut(act.t + self.steps * self.base_ns)
+        return WakeOut(act.t + self.steps * self.params.base_ns)

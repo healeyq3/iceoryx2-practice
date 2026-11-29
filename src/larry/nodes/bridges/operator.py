@@ -81,10 +81,20 @@ class Outputs:
     """Written only when the link goes up or down."""
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class Params:
+    """The params of `OperatorBridge` (config sets them; frozen: `step` reads them only)."""
+
+    heartbeat_s: float = 1.0
+    telemetry_s: float = 1.0
+    link_timeout_s: float = 5.0
+
+
 @register("bridge.operator")
 @final
 @dataclass(slots=True)
-class OperatorBridge(AbstractNode[Inputs, Outputs]):
+class OperatorBridge(AbstractNode[Params, Inputs, Outputs]):
     """The MU end of the operator link (R-F-06, R-F-07, R-I-01..03); see the module docstring.
 
     Triggers: OnWrite uplink and verdicts, Deadline uplink, Every heartbeat and telemetry.
@@ -92,10 +102,8 @@ class OperatorBridge(AbstractNode[Inputs, Outputs]):
     then send heartbeat and telemetry when their periods tick.
     """
 
-    heartbeat_s: float = 1.0
-    telemetry_s: float = 1.0
-    link_timeout_s: float = 5.0
     name: str = "operator_bridge"
+    params: Params = field(default_factory=Params)
 
     # --- state ---
     seq: int = field(default=0, init=False)
@@ -114,9 +122,9 @@ class OperatorBridge(AbstractNode[Inputs, Outputs]):
         return (
             OnWrite("uplink"),
             OnWrite("verdicts"),
-            Deadline("uplink", seconds(self.link_timeout_s)),
-            Every(seconds(self.heartbeat_s), "heartbeat"),
-            Every(seconds(self.telemetry_s), "telemetry"),
+            Deadline("uplink", seconds(self.params.link_timeout_s)),
+            Every(seconds(self.params.heartbeat_s), "heartbeat"),
+            Every(seconds(self.params.telemetry_s), "telemetry"),
         )
 
     @override

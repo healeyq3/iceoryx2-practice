@@ -108,15 +108,15 @@ class Instance:
 
     name: str
     """The instance name (the `[nodes.X]` key)."""
-    node_type: type[AbstractNode[Any, Any]]
+    node_type: type[AbstractNode[Any, Any, Any]]
     """The registered node class of the instance's `kind`."""
     params: Mapping[str, Any] = field(default_factory=dict[str, Any])
-    """The checked params (larry.system.config._params): the node's init fields except `name`."""
+    """The checked params (larry.system.config._params): field name -> value of the node's Params."""
     wiring: Mapping[str, str] = field(default_factory=dict[str, str])
 
-    def make(self) -> AbstractNode[Any, Any]:
+    def make(self) -> AbstractNode[Any, Any, Any]:
         """A new node, in its initial state."""
-        return self.node_type(name=self.name, **self.params)
+        return self.node_type(name=self.name, params=self.node_type.params_type(**self.params))
 
     @cached_property
     def triggers(self) -> Triggers:

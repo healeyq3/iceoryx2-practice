@@ -19,9 +19,15 @@ class CheckInitMeta(abc.ABCMeta):
     """The metaclass of `Module`: runs every `__check_init__` in the MRO after `__init__`."""
 
     @override
-    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-        """Create the instance, then call each class's own `__check_init__` on it."""
-        instance = super().__call__(*args, **kwargs)
+    def __call__[T](cls: type[T], *args: Any, **kwargs: Any) -> T:
+        """Create the instance, then call each class's own `__check_init__` on it.
+
+        Typed `type[T] -> T` on purpose: a metaclass `__call__` that returns the
+        class's own instance type tells the type checker to use the class's
+        `__init__` signature. Returning `Any` would make every constructed
+        Module `Any` and hide wrong constructor arguments.
+        """
+        instance: T = super().__call__(*args, **kwargs)  # pyright: ignore[reportAny]  # type.__call__ is untyped
         for klass in type(instance).__mro__:
             if "__check_init__" in klass.__dict__:
                 klass.__dict__["__check_init__"](instance)

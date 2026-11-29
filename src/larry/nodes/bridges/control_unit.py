@@ -80,10 +80,20 @@ class Outputs:
     """The next retry of an unacknowledged command. None: nothing pending."""
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class Params:
+    """The params of `ControlUnitBridge` (config sets them; frozen: `step` reads them only)."""
+
+    heartbeat_s: float = 1.0
+    retry_s: float = 0.3
+    link_timeout_s: float = 3.0
+
+
 @register("bridge.control_unit")
 @final
 @dataclass(slots=True)
-class ControlUnitBridge(AbstractNode[Inputs, Outputs]):
+class ControlUnitBridge(AbstractNode[Params, Inputs, Outputs]):
     """The MU end of the control-unit link (R-F-02, R-F-03, R-F-04, R-I-01..03).
 
     The module docstring maps each trigger to what it does. One step: read the
@@ -91,10 +101,8 @@ class ControlUnitBridge(AbstractNode[Inputs, Outputs]):
     and write the State outputs that changed.
     """
 
-    heartbeat_s: float = 1.0
-    retry_s: float = 0.3
-    link_timeout_s: float = 3.0
     name: str = "cu_bridge"
+    params: Params = field(default_factory=Params)
 
     # --- state ---
     seq: int = field(default=0, init=False)
@@ -115,8 +123,8 @@ class ControlUnitBridge(AbstractNode[Inputs, Outputs]):
             OnWrite("brake"),
             OnWrite("maneuver"),
             OnWrite("downlink"),
-            Deadline("downlink", seconds(self.link_timeout_s)),
-            Every(seconds(self.heartbeat_s), "heartbeat"),
+            Deadline("downlink", seconds(self.params.link_timeout_s)),
+            Every(seconds(self.params.heartbeat_s), "heartbeat"),
         )
 
     @override
@@ -149,7 +157,7 @@ class ControlUnitBridge(AbstractNode[Inputs, Outputs]):
 
         # 3. Uplink: the latest setpoint only (older ones are obsolete), then commands, then a heartbeat.
         send: list[MavMessage] = [guidance_to_mavlink(g, CONTROL_UNIT) for g in inputs.guidance[-1:]]
-        self.outbox, commands = self.outbox.due(t, seconds(self.retry_s), CONTROL_UNIT)
+        self.outbox, commands = self.outbox.due(t, seconds(self.params.retry_s), CONTROL_UNIT)
         send += commands
         if act.ticked("heartbeat") or act.started:
             send.append(heartbeat(dialect.MAV_TYPE_ONBOARD_CONTROLLER))

@@ -29,7 +29,7 @@ Written 2026-11-28 for the next session. Pick up here.
 ## 4 Rules for every agent (from the owner)
 
 - No hacks. If an abstraction does not fit, change the abstraction, or stop and report. A brief's preference is not a reason to work around the design (`lessons-learned.md` §1, §9).
-- Keep the design's invariants: one node per process; the conductor owns time and never sees data; nodes are deterministic and keep their own state (params are init fields, state is `init=False` fields; `Instance.make()` gives each run its own node); the receiver declares triggers; zero logical delay with waves; no arbitrary model parameters (justify every number physically).
+- Keep the design's invariants: one node per process; the conductor owns time and never sees data; nodes are deterministic and keep their own state (params in a frozen `Params` dataclass at `self.params`; state is `init=False` fields; `Instance.make()` gives each run its own node); the receiver declares triggers; zero logical delay with waves; no arbitrary model parameters (justify every number physically).
 - Strict typing stays clean (0 errors, 0 warnings). The abstract/final pattern (`src/larry/core/abstract.py`): no `hasattr`, no `super().__init__`, `@final` + `__slots__` on concrete classes.
 - No shims and no re-exports: every import names its module.
 - Each bug fix starts with a regression test that fails, then the fix. Name the test after the behaviour, and cite the finding id (B1, ...) in the commit message, not in the test name.

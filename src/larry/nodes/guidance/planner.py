@@ -10,7 +10,7 @@ from typing import Annotated, final, override
 
 from larry.nodes.guidance.geometry import Vec, vec
 from larry.messages import Header, Mission, Path, VehicleState
-from larry.core.node import AbstractNode
+from larry.core.node import AbstractNode, NoParams
 from larry.core.ports import Latest, StateIn, StateOut
 from larry.core.registry import register
 from larry.core.triggers import Activation, OnWrite, Triggers
@@ -35,13 +35,14 @@ class Outputs:
 @register("guidance.straight_line_planner")
 @final
 @dataclass(slots=True)
-class StraightLinePlanner(AbstractNode[Inputs, Outputs]):
+class StraightLinePlanner(AbstractNode[NoParams, Inputs, Outputs]):
     """Plans a straight line when the goal changes (R-F-03); see the module docstring.
 
     Triggers: OnWrite mission only; the path start is the vehicle position at that step.
     """
 
     name: str = "planner"
+    params: NoParams = field(default_factory=NoParams)
     goal: Vec | None = field(default=None, init=False)
     """State: the goal of the current path (None: no path)."""
 

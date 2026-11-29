@@ -30,18 +30,26 @@ class Outputs:
     """BATTERY_LOW, in one step only."""
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class Params:
+    """The params of `BatteryMonitor` (config sets them; frozen: `step` reads them only)."""
+
+    low: float = 0.2
+    """Threshold, as a fraction of full charge."""
+
+
 @register("health.battery_monitor")
 @final
 @dataclass(slots=True)
-class BatteryMonitor(AbstractNode[Inputs, Outputs]):
+class BatteryMonitor(AbstractNode[Params, Inputs, Outputs]):
     """Raises BATTERY_LOW once (R-F-05).
 
     A NaN charge also raises the alarm (the comparison with `low` fails).
     """
 
-    low: float = 0.2
-    """Threshold, as a fraction of full charge."""
     name: str = "battery_monitor"
+    params: Params = field(default_factory=Params)
     raised: bool = field(default=False, init=False)
     """State: the alarm was raised."""
 
@@ -52,7 +60,7 @@ class BatteryMonitor(AbstractNode[Inputs, Outputs]):
     @override
     def step(self, inputs: Inputs, _act: Activation, /) -> Outputs:
         b = inputs.battery.value
-        if self.raised or b is None or b.charge >= self.low:
+        if self.raised or b is None or b.charge >= self.params.low:
             return Outputs()
         self.raised = True
         return Outputs(frozenset({Alarm.BATTERY_LOW}))
