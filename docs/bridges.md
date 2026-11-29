@@ -40,7 +40,7 @@ So the I/O is in transports (`larry.transports.udp`, `larry.transports.link`), w
 
 **What this buys.**
 - The whole three-computer system runs in lockstep in one process, including the seeded loss on the operator link (`tests/test_mavlink.py`). The traces are identical on the memory, iceoryx2 and ZMQ transports, and across processes over iceoryx2 and UDP (`tests/test_cosim.py`).
-- Replay (step 8) records the frames on link services: exactly the bytes that arrived. The bridge then reruns bit for bit.
+- A recording (`recording.md`) holds the frames that the bridge read from its link: exactly the bytes that arrived, after the loss. The bridge then replays bit for bit.
 - The datagrams are plain MAVLink. A real control unit or ground station can be on the other end of a `UdpLink`.
 
 ## 3 The wire format: `idl/larry_mavlink.xml`

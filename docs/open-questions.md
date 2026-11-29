@@ -152,8 +152,8 @@ When you decide one, record the decision here (or move it into the design doc it
 **Context.** In `cosim`, each iceoryx2 service is under a per-run namespace (`larry-cosim-<pid>-<hex>/<service>`), carries a user header (`larry::lockstep::Tick`), and has a `<service>.tick` wakeup event. Events become pub-sub services of `larry::lockstep::EventId`, because an iceoryx2 event carries no data to tag with a tick.
 So a free-running node cannot join a cosim run, and `iox2 service record` (step 7) of a cosim run sees these services, not the plain ones.
 **Options.** (a) Keep the two layouts (now). (b) One layout for both modes: always the user header, events always as pub-sub. This costs a little in free-running mode and changes what foreign iceoryx2 programs see.
-**Now.** (a).
-**Where.** `larry.transports.iox.IoxLockstepTransport`. Decide in step 7 (recording).
+**Now.** (a). Step 7 removed the reason to decide: the recorder taps the runner's tick records, not iceoryx2 services, so it sees one layout in every mode (`recording.md` §2). Revisit only if foreign iceoryx2 programs must join a cosim run.
+**Where.** `larry.transports.iox.IoxLockstepTransport`.
 
 ### OQ-21 Lockstep across real computers
 
@@ -168,3 +168,47 @@ So a free-running node cannot join a cosim run, and `iox2 service record` (step 
 **Options.** (a) One stamp per tick; a writer with two stamps in one tick gets `LockstepError` (now). (b) A stamp per frame (a marker per frame, or a list in the marker).
 **Now.** (a).
 **Where.** `larry.transports.udp.LockstepUdpLink`.
+
+## From steps 7 and 8
+
+### OQ-23 Recordings in Foxglove
+
+**Context.** A recording is MCAP, so Foxglove opens it: topics, times, metadata. But the messages are `larry-c` (the C layout, padding included), and Foxglove decodes `omgidl` only with `cdr`. So it shows no fields. The exact bytes are what bit-for-bit replay compares (`Message.__eq__`).
+**Options.** (a) `larry-c` only (now). (b) A second channel per port in `omgidl` + `cdr` (or `jsonschema` + `json`), written by the same writer thread: about twice the size and the writer time. (c) An export command: `larry.recording export FILE --foxglove` writes a viewable copy.
+**Now.** (a). Proposal: (c), when someone needs to look at a run; the recorder stays cheap.
+**Where.** `larry.recording.encode`, `Recorder`.
+
+### OQ-24 No wall time in a recording
+
+**Context.** The MCAP log time is the tick time $t_k$ on the runner's clock: `ManualClock` from 0 in lockstep, `CLOCK_MONOTONIC` in free-running runs. Clocks stay apart from logic, and replay needs only $t_k$. But a free-running recording cannot be placed in calendar time, or aligned with the files of another host.
+**Options.** (a) Tick time only (now). (b) The recorder writes one metadata pair (CLOCK_REALTIME, CLOCK_MONOTONIC) at start and at close. Cheap, never seen by a node. Cross-host alignment then depends on E-13.
+**Now.** (a).
+**Where.** `larry.recording.Recorder`.
+
+### OQ-25 A dropped record ends a node's replay
+
+**Context.** Free-running, the recorder drops a record when its queue (4096 records) is full, so that control never waits. A node's replay needs every tick from `init`, so `read` cuts each node at its first gap. The same holds for a killed process (no footer: the open 64 KiB chunk is lost). No record was dropped in our runs (10 Hz, up to 4 nodes per process).
+**Options.** (a) Drop, count, and cut (now). (b) Block (control waits on the disk). (c) Record state snapshots now and then, so a replay can restart after a gap. States are frozen dataclasses, not IDL types, so this needs a state encoding per node.
+**Now.** (a).
+**Where.** `larry.recording.Recorder.__call__`, `larry.recording._records`.
+
+### OQ-26 A subgraph replay of a free-running run needs one process
+
+**Context.** `replay_subgraph` runs the live nodes in lockstep at one tick sequence. In a free-running `launch`, each process has its own ticks, so live nodes from two processes are an error. Each node still replays alone (`replay_node`), from any recording.
+**Options.** (a) Error (now): to replay the MU logic as one subgraph, run it as one `--group`. (b) Merge processes by time: not bit for bit, because cross-process arrival times are not in the recording.
+**Now.** (a). The demos and tests run `--group mission,planner,obstacle_fusion,emergency_brake`.
+**Where.** `larry.replay.replay_subgraph`.
+
+### OQ-27 What-if replay is open-loop and reports the first divergence only
+
+**Context.** In a what-if replay, the inputs from non-live nodes stay as recorded: the world does not react to the changed outputs. The result is valid up to the first divergence; `Divergence` reports it per live node (port, tick, recorded and replayed values).
+**Options.** (a) First divergence per node (now). (b) Also count the diverged ticks, or list every divergence. (c) Closed loop: put the sim world and fakes in the live set. For lockstep and cosim recordings this works today (it is a new sim run with the recorded inputs of the remaining nodes); for a real run, the world is not a node.
+**Now.** (a).
+**Where.** `larry.replay.first_divergence`, `larry.run.replay`.
+
+### OQ-28 A checked artifact orders the nodes by name
+
+**Context.** `larry.config check -o` writes the artifact with sorted keys. So a run from `--resolved` has its graph, and so its tick records, in name order, not file order. The records are the same, but `trace.digest` depends on their order: `lockstep -O configs/sim.toml --ticks 250` prints `f5291b98803d7b93` from TOML and `3fc71fc87ac290fd` from the artifact. (Found in step 7; older than it.) Recordings keep the file order.
+**Options.** (a) Write the artifact without `sort_keys` (the config hash already uses a canonical form). (b) Digest in a canonical order: by tick, then by node name. (c) Leave it; compare digests only between runs from the same source.
+**Now.** (c) for `check`; recordings use (a).
+**Where.** `larry.config.main`, `larry.trace.digest`, `larry.recording.Recorder`.

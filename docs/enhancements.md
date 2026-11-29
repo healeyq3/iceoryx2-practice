@@ -113,9 +113,11 @@ They use `c_float` (32-bit). The goal `123.456` arrives as `123.45600128…`. De
 
 ## Tooling
 
-### E-08 Install the `iox2` CLI
+### E-08 Install the `iox2` CLI (decided in step 7)
 
-`cargo install iceoryx2-cli --version 0.10.1` (match the Python package version). Useful for `iox2 service list/details`, and to evaluate `iox2 service record/replay` (step 7).
+`cargo install iceoryx2-cli --version 0.10.1` (match the Python package version). Installed and evaluated in step 7 (`recording.md` §2).
+
+**Decision.** Use it to inspect a live system: `iox2 service list`, `service details` (type name, size, alignment, nodes), `service hz`. Do not use `iox2 service record/replay` for Larry: it records one pub-sub service as its writer published it, with millisecond times. It records no events, no other transport, and not what a node read at a tick. Recording is `larry.recording` (MCAP, from the runner's tick records).
 
 ### E-09 Stub generator: re-verify after upgrades
 

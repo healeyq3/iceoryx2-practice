@@ -48,11 +48,22 @@ uv run python -m larry.run cosim -O configs/sim_mavlink.toml --ticks 250 --group
 # --timeout: seconds a tick may take; a process that dies or hangs stops the run with its name
 uv run python -m larry.run cosim -O configs/sim.toml --ticks 250 --external operator --timeout 5
 
+# recording and replay (docs/recording.md): --record DIR in every mode (node, group, lockstep, launch, cosim)
+# writes one MCAP file per process. Free-running, the MU logic as one process, over iceoryx2:
+uv run python -m larry.run launch -O configs/sim.toml --seconds 25 --show none --group mission,planner,obstacle_fusion,emergency_brake --record build/rec
+uv run python -m larry.recording info build/rec       # check it (schemas, config) and summarize
+uv run python -m larry.run replay build/rec           # every node from its own recorded inputs: "bit-for-bit equal"
+uv run python -m larry.run replay build/rec --live mission,planner,obstacle_fusion,emergency_brake   # the MU logic live, the rest recorded
+# what-if: the same inputs, another brake threshold; prints the first divergence per node (brake, then mission, then planner)
+uv run python -m larry.run replay build/rec --live mission,planner,obstacle_fusion,emergency_brake --set nodes.emergency_brake.params.threshold_m=4.0
+# a lockstep or cosim recording replays the same way (and a cosim recording equals the lockstep one):
+uv run python -m larry.run cosim -O configs/sim_mavlink.toml --ticks 250 --group ultrasonic_sensor,control_unit,cu_link --show none --record build/rec-cosim
+
 # deployment path: check once, run from the checked artifact
 uv run python -m larry.config check configs/larry.toml -o build/larry.json
 uv run python -m larry.run node emergency_brake --resolved build/larry.json
 
-uv run pytest          # includes: every transport, and the cross-process run, give the same lockstep trace
+uv run pytest          # includes: every transport, and the cross-process run, give the same lockstep trace; record → replay is bit for bit
 
 # messages are defined in idl/larry.idl; after editing it:
 uv run python -m larry.idl
@@ -74,6 +85,8 @@ uv run python -m larry.mavlink.gen
 | `larry.runtime` | runners: free-running and lockstep; tick sources |
 | `larry.cosim` | lockstep across processes: the external runner and its control channel (ZMQ) |
 | `larry.trace` | tick records as exact JSON lines: digest, merge |
+| `larry.recording` | tick records to MCAP, one file per process (any mode); checked reading (`docs/recording.md`) |
+| `larry.replay` | replay a node or a live subgraph from a recording, bit for bit; what-if divergences |
 | `larry.transports` | in-memory, iceoryx2, ZeroMQ; UDP links, routing, seeded loss; end-of-tick markers for lockstep across processes |
 | `idl/larry_mavlink.xml` → `larry.mavlink` | MAVLink dialect (generated), translation, ack/retry (pure); `docs/bridges.md` |
 | `larry.clock` | injected time, fixed-rate schedule, shutdown |

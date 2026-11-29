@@ -62,7 +62,7 @@ table BrakeCommand {
 
 This is the cost of fixed layouts. A recording from last month must still replay after a field changes.
 - The generator computes a **schema hash** for each message, from its full definition (names, types, order, nested types).
-- Recordings (step 7) store the hash with each message type.
+- Recordings (step 7, `recording.md`) store the config artifact with its hashes, and the canonical definition of each type (`larry.messages.SCHEMAS`).
 - A replay with a different hash fails at once with a clear error. It does not misread bytes.
 - A migration can then convert old recordings. This is explicit work, but it is not silent corruption.
 

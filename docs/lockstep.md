@@ -61,7 +61,7 @@ Thus free-running execution is not deterministic.
 - **Real-time factor.** A lockstep run can go faster or slower than real time.
   The run time does not change the trajectory (§3).
 - **Replay** is lockstep with some $f_i$ replaced by a log:
-  $y_i^k :=$ the logged value.
+  $y_i^k :=$ the logged value (`recording.md` §4 logs $u_i^k$, what each live node read).
 - **Completeness is the hard part.** Condition 2 requires that node $i$ *knows* when it has all of $y^{k-1}$.
   The barrier gives this guarantee only if each node publishes its outputs before it reports completion.
 
