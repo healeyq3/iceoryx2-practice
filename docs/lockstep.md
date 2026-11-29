@@ -1,5 +1,7 @@
 # Lockstep execution
 
+§1–4 define lockstep on a fixed tick grid: the base model. §5–7 generalize it to what Larry runs: instants made by triggers, waves inside an instant, one process per node.
+
 ## 1 Setting
 
 The system has $n$ nodes, indexed by $i = 1, \ldots, n$.

@@ -27,8 +27,8 @@ ZeroDelayLoop, naming the nodes. That is a design error in the graph (as an
 algebraic loop is in Simulink): break it with a timer, or by writing only on
 change.
 
-Runners: LocalRunner (in this process, memory bus; tests and quick runs) and, in
-larry.launch, RemoteRunner (a node process, over a pipe). Both implement
+Runners: LocalRunner (in this process, memory bus; tests and quick runs) and
+larry.remote.RemoteRunner (a node process, over a pipe; larry.launch uses it). Both implement
 AbstractNodeRunner, so the conductor does not know which it drives.
 """
 

@@ -110,7 +110,7 @@ def main() -> None:
     if args.trace:
         hooks.append(tracer(args.trace))
     if args.record:
-        hooks.append(Recorder(args.record, instance, cfg.data, cfg.hash))
+        hooks.append(Recorder(args.record, instance, cfg))
     if args.show:
         hooks.append(printer(instance.name, 0 if sim else clock.now()))  # sim: t is logical, from 0
 

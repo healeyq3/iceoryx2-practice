@@ -106,7 +106,7 @@ class MissionState:
     task: Vec | None = None
     leg_start: Vec | None = None  # where the drive to the task began (for progress)
     battery_low: bool = False  # latched: the battery does not recharge outside the base
-    braked: bool = False  # latched: clearing needs the operator (E-16, not modelled)
+    braked: bool = False  # latched: clearing needs the operator (not modelled yet: roadmap step 16)
     reported: Report | None = None
     requested: Maneuver | None = None
 
@@ -143,7 +143,7 @@ def judge(m: MissionState, cmd: OperatorCommand, seen: Seen) -> tuple[MissionSta
             new = replace(m, phase=Phase.RETURN_TO_BASE)
         case OperatorCommandKind.UNLOAD_DONE if phase is Phase.PARK_AND_UNLOAD:
             new = replace(m, phase=Phase.RETURN_TO_BASE, task=None)
-        case _:  # incl. CLEAR_FAULT: clearing a stop is not modelled (E-16)
+        case _:  # incl. CLEAR_FAULT: clearing a stop is not modelled yet (roadmap step 16)
             pass
     return (m, CommandResult.DENIED) if new is None else (new, CommandResult.ACCEPTED)
 

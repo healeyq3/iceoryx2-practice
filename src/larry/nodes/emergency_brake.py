@@ -8,7 +8,7 @@ So the brake reacts at the sample's own time t, with no period in between
 - No sample for `timeout_s` after one was seen: brake (fail-safe; distance NaN).
   Before the first sample the deadline is ignored: the sensor may still be
   starting, and Larry does not move before LEAVE_BASE.
-The brake latches: clearing it is the operator's job (E-16, not modelled).
+The brake latches: clearing it is the operator's job (not modelled yet: roadmap step 16).
 """
 
 import math

@@ -13,7 +13,7 @@ What carries the frames is not the bridge's business:
 | sim and real time with fakes | `fake.link` nodes: latency, jitter and seeded loss, then the peer's fake | `fakes/nodes/link.py`, `configs/sim.toml` |
 
 A link's delay is a property of the link, so it lives in the node that models the link, in logical time (`WakeAt` for each delivery). This is the one place where a write reaches its reader later than its stamp (`lockstep.md` §5).
-The old branch needed end-of-tick markers (`LARRY_TICK`) to run links in lockstep; with the conductor (`lockstep.md` §7) a link is just two more nodes, and the marker is gone.
+The first pass (tag `first-pass`) needed end-of-tick markers (`LARRY_TICK`) to run links in lockstep; with the conductor (`lockstep.md` §7) a link is just two more nodes, and the marker is gone.
 
 ## 2 The wire format: `idl/larry_mavlink.xml`
 
@@ -37,7 +37,7 @@ Not used yet: `DISTANCE_SENSOR` and `OBSTACLE_DISTANCE`. The ultrasonic sensor a
 - **Task location.** `LARRY_CMD_TASK` puts the location in `param5` and `param6` (x, y), as MAVLink commands do with positions.
 - **Guidance** is SET_POSITION_TARGET_LOCAL_NED with a velocity-only `type_mask` in `MAV_FRAME_LOCAL_NED`. The receiver rejects any other mask.
 - **Frame.** larry's local frame is MAVLink LOCAL_NED without z: x north/forward, y east/right. `VehicleState` and `Guidance` map directly.
-- **Time.** `Header.stamp_ns` ↔ `time_boot_ms`: milliseconds, uint32. The receiver undoes the wrap at 49.7 days with its own `t` (`codec.from_ms`). This assumes one clock for both sides (one host, or sim time). Across computers this needs TIMESYNC (E-13). COMMAND_LONG has no time field: a received command is stamped with the receive time.
+- **Time.** `Header.stamp_ns` ↔ `time_boot_ms`: milliseconds, uint32. The receiver undoes the wrap at 49.7 days with its own `t` (`codec.from_ms`). This assumes one clock for both sides (one host, or sim time). Across computers this needs TIMESYNC (`enhancements.md` E-13). COMMAND_LONG has no time field: a received command is stamped with the receive time.
 - **Ids.** MU = system 1, component ONBOARD_COMPUTER. Control unit = system 2, AUTOPILOT1. Operator = system 255, MISSIONPLANNER.
 
 ## 3 Link protocols

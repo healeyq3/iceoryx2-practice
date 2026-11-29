@@ -1,8 +1,8 @@
-"""Clocks, periodic ticking, and shutdown.
+"""Clocks and shutdown.
 
 Decision logic never reads a clock (docs/about-larry.md, R-N-03). The conductor and the
 real-time loop get a
-`AbstractClock` injected and pass the tick time `t` into the logic.
+`AbstractClock` injected and pass the step time `t` into the logic.
 
 - `MonotonicClock`: real time (CLOCK_MONOTONIC), for normal runs.
 - `ManualClock`: time moves only when told to. Tests and, later, sim/replay.
@@ -24,7 +24,7 @@ from typing import final, override
 from larry.abstract import Module
 
 # Explicit type alias (PEP 695). An alias is only a name: the type checker treats
-# Time and int as the same type. Integer nanoseconds so tick times compare
+# Time and int as the same type. Integer nanoseconds so step times compare
 # exactly (bit-for-bit replay); floats would accumulate rounding error.
 type Time = int
 """Nanoseconds since the clock's epoch. The epoch is arbitrary but fixed per clock."""
@@ -60,7 +60,7 @@ class Shutdown:
     Uses the self-pipe trick: the signal handler writes one byte to a pipe, and
     `wait` sleeps in `select` on that pipe. So a sleep ends immediately on
     Ctrl+C, without raising inside the logic mid-step. Shutdown is only
-    observed between ticks.
+    observed between steps.
 
     Create nodes with `iox2.SignalHandlingMode.Disabled` so iceoryx2 does not
     also consume the signal (its flag is read-and-clear: one owner only).
@@ -112,7 +112,7 @@ class MonotonicClock(AbstractClock):
 
     Python has no portable absolute-deadline sleep, so `sleep_until` sleeps for
     the remaining time, recomputed from `now()` on every call. Errors therefore
-    do not accumulate across ticks.
+    do not accumulate across steps.
     """
 
     __slots__ = ("_shutdown",)

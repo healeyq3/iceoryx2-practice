@@ -19,7 +19,7 @@ Checks:
 does that trigger?" (larry.sim). It is derived from the wiring only.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import IntEnum
 from functools import cached_property
@@ -152,14 +152,6 @@ class Graph:
             if inst.name == name:
                 return inst
         raise KeyError(f"no instance {name!r}; have {[i.name for i in self.instances]}")
-
-    def replace(self, name: str, by: Instance) -> "Graph":
-        _ = self.instance(name)  # must exist
-        return Graph(self.services, tuple(by if i.name == name else i for i in self.instances))
-
-    def without(self, names: Iterable[str]) -> "Graph":
-        drop = set(names)
-        return Graph(self.services, tuple(i for i in self.instances if i.name not in drop))
 
     @cached_property
     def fanout(self) -> dict[tuple[str, str], tuple[Target, ...]]:

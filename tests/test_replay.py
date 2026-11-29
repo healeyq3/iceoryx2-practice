@@ -4,8 +4,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from larry.clock import NS_PER_S
-from larry.config import load
+from larry.config import ConfigError, load
 from larry.runner import each_step
 from larry.launch import local_recorder
 from larry.recording import Recording
@@ -50,3 +52,10 @@ def test_what_if_names_the_first_difference(tmp_path: Path) -> None:
     diff = replay(brake, {"threshold_m": 8.0}).first_difference
     assert diff is not None and diff.port == "brake"  # it brakes earlier: at 8 m, not 5 m
     assert "engaged=True" in diff.replayed and diff.recorded == "()"
+
+
+def test_replay_refuses_a_recording_whose_message_layouts_changed(tmp_path: Path) -> None:
+    rec = next(r for r in record_sim(tmp_path, "sim", 1) if r.node == "emergency_brake")
+    rec.schema_hashes["larry::Distance"] = "0000000000000000"  # as if Distance had a new field
+    with pytest.raises(ConfigError, match=r"layouts changed.*larry::Distance"):
+        _ = replay(rec)

@@ -113,7 +113,7 @@ def local_printer(nodes: set[str]) -> OnStep:
 
 def local_recorder(cfg: Resolved, directory: Path) -> OnStep:
     """One recorder per node, for the in-process harness."""
-    recorders = {i.name: Recorder(directory / f"{i.name}.rec", i, cfg.data, cfg.hash) for i in cfg.graph.instances}
+    recorders = {i.name: Recorder(directory / f"{i.name}.rec", i, cfg) for i in cfg.graph.instances}
 
     def record(r: StepRecord) -> None:
         recorders[r.node](r)

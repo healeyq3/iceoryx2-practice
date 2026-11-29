@@ -1,23 +1,23 @@
 """Commands with an ID, acknowledgement, and retry (about-larry.md R-I-02). Pure state.
 
 Sender: `Outbox`. `submit` gives a command the next ID. `due(t)` returns the
-COMMAND_LONGs to send at tick t: new commands at once, then every `retry_s`
+COMMAND_LONGs to send at time t: new commands at once, then every `retry_s`
 until `acked`. There is no retry limit: the requirement is "retry until
 acknowledged". `confirmation` counts retransmissions (MAVLink convention).
 
 Receiver: `Inbox`. Acknowledge every copy (an ack can be lost too), but deliver
 a command ID only once. It remembers the last `INBOX_SIZE` IDs.
 
-Receiver whose ack carries a verdict from another node (E-14): `Replies`. The
+Receiver whose ack carries a verdict from another node: `Replies`. The
 operator bridge delivers a new command to the state machine and acks it only
-when the verdict comes back (a tick or two later). It re-acks a retransmitted
+when the verdict comes back (the reply to its request, in the same instant). It re-acks a retransmitted
 copy with the stored verdict, and stays silent while the verdict is pending
 (the sender retries). A TEMPORARILY_REJECTED verdict is not stored, so the
-sender's next retry is delivered again: "retry later" (docs/mission.md §4).
+sender's next retry is delivered again: "retry later" (docs/mission.md §3).
 
-Heartbeat: `Liveness` is "when did I last hear from the peer". All are frozen
-values carried in a node's state, so the logic runs identically in sim,
-real time, and replay.
+All are frozen values carried in a node's state, so the logic runs
+identically in sim, real time, and replay. Heartbeat loss is not here: a
+bridge detects it with a Deadline trigger on its link input.
 """
 
 from dataclasses import dataclass, replace
@@ -110,19 +110,3 @@ class Replies:
         if result != dialect.MAV_RESULT_TEMPORARILY_REJECTED:
             answered = (*answered, (cid, result))[-INBOX_SIZE:]
         return Replies(awaiting, answered), ack_to(match[0].command, cid, result, match[0].sender)
-
-
-@dataclass(frozen=True, slots=True)
-class Liveness:
-    last_heard: Time | None = None
-
-    def heard(self, t: Time) -> "Liveness":
-        return Liveness(t)
-
-    def alive(self, t: Time, timeout: Duration) -> bool:
-        return self.last_heard is not None and t - self.last_heard <= timeout
-
-    def lost(self, t: Time, timeout: Duration) -> bool:
-        """Heard once, but not within `timeout` (never-heard is "not connected yet")."""
-        return self.last_heard is not None and t - self.last_heard > timeout
-

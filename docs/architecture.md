@@ -23,7 +23,7 @@ The math is in `lockstep.md` §5–7. The requirements are in `about-larry.md`.
 A port is an `Annotated` field: `distance: Annotated[tuple[Distance, ...], StreamIn(Distance, depth=4)]`.
 The field shape is checked when the node class is defined.
 
-**Why four kinds.** The branch `step-4-outside-world` had only Stream and Event. Values that hold until they change (mission phase, vehicle state) became streams republished every tick, and verdicts became a stream keyed by command ID (`lessons-learned.md` §1). State and Request remove those hacks. Event stays for happenings with no data and many writers (Larry's `alarms`: the brake and the battery monitor both raise them).
+**Why four kinds.** The first pass (tag `first-pass`) had only Stream and Event. Values that hold until they change (mission phase, vehicle state) became streams republished every tick, and verdicts became a stream keyed by command ID (`lessons-learned.md` §1). State and Request remove those hacks. Event stays for happenings with no data and many writers (Larry's `alarms`: the brake and the battery monitor both raise them).
 
 ## 3 Triggers (`larry.triggers`)
 
@@ -135,16 +135,16 @@ Sim (`configs/sim.toml`, package `fakes`): `sim_world` (dynamics, a wall, sensor
 - **Timer lag in real time.** Periodic nodes show up to about 5 ms lag on macOS (data-triggered nodes: under 0.1 ms). Likely the WaitSet timeout granularity. Not investigated.
 - **No UDP adapter and no interactive operator CLI yet.** The bridges' frame streams are ready for one; on the vehicle it would write the `external` link services.
 - **Sensor readers and processors** (raw data → Distance) are not written: in sim the world replaces them (about-larry.md §7).
-- **Clearing a fault** (CLEAR_FAULT, E-16) is not modelled: brake and controlled stop latch.
+- **Clearing a fault** (CLEAR_FAULT) is not modelled: brake and controlled stop latch.
 - **Removed from main:** the ZeroMQ transport and the tick runtime.
 - **Liveness as an Event** (design note D1): iceoryx2's dead-node event as an Event input of the brake. Not written.
-- **Cross-computer sim** (OQ-21): the conductor's pipes would become a network channel; the protocol (times, causes, port names) does not change.
+- **Cross-computer sim**: the conductor's pipes would become a network channel; the protocol (times, causes, port names) does not change.
 
-Each item is a roadmap step (`roadmap.md` E5–E11).
+Each item is a roadmap step (`roadmap.md` steps 13–19).
 
 ## 9 Checks
 
 ```sh
-uv run pytest -q          # 174 tests, about 20 s (includes 15-process sim and real-time runs)
+uv run pytest -q          # about 20 s (includes 15-process sim and real-time runs)
 uv run basedpyright       # 0 errors, 0 warnings (also a test)
 ```

@@ -4,7 +4,8 @@
     uv run python -m larry.replay build/rec --set emergency_brake.threshold_m=7   # what if?
 
 Replay is the step function applied to the record (larry.recording): the
-node is built from the recorded config, starts from init(), and steps with
+node is built from the recorded config (after checking that every message
+layout is still the recorded one), starts from init(), and steps with
 each recorded activation and inputs. No transport, no clock, no other node:
 a real-time run (not deterministic) replays exactly, because its
 nondeterminism (arrival times, order) is in the record.
@@ -49,7 +50,11 @@ class ReplayResult:
 
 def replay(rec: Recording, params: dict[str, Any] | None = None) -> ReplayResult:
     data = rec.config if not params else merge(rec.config, {"nodes": {rec.node: {"params": params}}})
-    instance = resolve(data).graph.instance(rec.node)
+    resolved = resolve(data)
+    if (now := resolved.schema_hashes()) != rec.schema_hashes:
+        changed = sorted(k for k in now.keys() | rec.schema_hashes.keys() if now.get(k) != rec.schema_hashes.get(k))
+        raise ConfigError(f"{rec.node}: message layouts changed since recording: {changed}; the recorded bytes cannot be read")
+    instance = resolved.graph.instance(rec.node)
     node = instance.node
     state = node.init()
     t0 = rec.steps[0][0].t if rec.steps else 0

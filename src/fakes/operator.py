@@ -3,7 +3,7 @@
 Pure: `step` takes the frames that arrived and the commands to send now, and
 returns the frames to send plus human-readable events (acks, telemetry).
 Commands are retried until acknowledged (larry.mavlink.reliable.Outbox). An ack
-with TEMPORARILY_REJECTED ("valid later", E-15) does not end the retries.
+with TEMPORARILY_REJECTED ("valid later", docs/mission.md §3) does not end the retries.
 """
 
 from dataclasses import dataclass, field
@@ -12,8 +12,8 @@ from larry.clock import Time
 from larry.mavlink import dialect
 from larry.mavlink.codec import MISSION_UNIT, OPERATOR, MavMessage, pack, unpack
 from larry.clock import seconds
-from larry.mavlink.reliable import Liveness, Outbox
-from larry.mavlink.translate import CommandAck, Heartbeat, LarryStatus, LocalPosition, command_id, heartbeat, operator_params
+from larry.mavlink.reliable import Outbox
+from larry.mavlink.translate import CommandAck, LarryStatus, LocalPosition, command_id, heartbeat, operator_params
 from larry.messages import Header, MavlinkFrame, OperatorCommand, OperatorCommandKind
 
 NAMES = {k.name.lower(): k for k in OperatorCommandKind}
@@ -56,7 +56,6 @@ def parse_script(script: str) -> tuple[tuple[float, Order], ...]:
 class OperatorState:
     seq: int = 0
     outbox: Outbox = field(default_factory=Outbox)
-    mu: Liveness = field(default_factory=Liveness)
     sent: tuple[tuple[int, str], ...] = ()  # (command ID, name), for readable acks
 
 
@@ -64,12 +63,10 @@ def step(
     state: OperatorState, frames: tuple[MavlinkFrame, ...], orders: list[Order], t: Time, *, retry_s: float, beat: bool
 ) -> tuple[OperatorState, tuple[MavlinkFrame, ...], list[str]]:
     """`beat`: send a HEARTBEAT now."""
-    outbox, mu, sent = state.outbox, state.mu, state.sent
+    outbox, sent = state.outbox, state.sent
     events: list[str] = []
     for m in unpack(frames):
-        if isinstance(m, Heartbeat):
-            mu = mu.heard(t)
-        elif isinstance(m, CommandAck):
+        if isinstance(m, CommandAck):
             cid = command_id(m)
             if any(p.command_id == cid for p in outbox.pending):
                 name = dict(sent).get(cid, "?")
@@ -98,4 +95,4 @@ def step(
     if beat:
         out.append(heartbeat(dialect.MAV_TYPE_GCS))
     seq, frames_out = pack(out, OPERATOR, state.seq, t)
-    return OperatorState(seq, outbox, mu, sent), frames_out, events
+    return OperatorState(seq, outbox, sent), frames_out, events

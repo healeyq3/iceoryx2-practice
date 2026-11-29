@@ -63,7 +63,7 @@ control-unit bridge, operator bridge, state machine, sensor readers and processo
   Telemetry is latest-value. A lost telemetry message has no effect on the vehicle.
 - **R-I-03** Each link shall carry a heartbeat in both directions.
 
-Candidate MAVLink messages (confirm in step 3, the message-definition step): `HEARTBEAT`, `COMMAND_LONG` and `COMMAND_ACK`, `LOCAL_POSITION_NED` (state), `SET_POSITION_TARGET_LOCAL_NED` (guidance), `DISTANCE_SENSOR` (ultrasonic), `OBSTACLE_DISTANCE` (lidar scan, 72 fixed bins).
+MAVLink messages (chosen in `bridges.md` §2): `HEARTBEAT`, `COMMAND_LONG` and `COMMAND_ACK`, `LOCAL_POSITION_NED` (state), `SET_POSITION_TARGET_LOCAL_NED` (guidance), `DISTANCE_SENSOR` (ultrasonic), `OBSTACLE_DISTANCE` (lidar scan, 72 fixed bins).
 Messages that common MAVLink does not have (task, phase) go in a custom dialect.
 
 ## 5 Faults
@@ -95,7 +95,7 @@ Rates are toy defaults. Change them freely.
   It sends an approximation of the *sensor pipeline output* (for example, distance to the nearest obstacle).
   In sim, the MU sensor reader and processor nodes do not run. The sim output replaces them.
 - The **fake control unit** and the **fake operator** are minimal. They are in `src/fakes/`, outside the `larry` package.
-- The **external runner** is the lockstep master. It owns sim time and the tick barrier only.
+- The **external runner** (the conductor, `lockstep.md` §7) is the sim master. It owns sim time and the barriers only.
   It does not route data.
 - Run as much real software as possible in sim.
   The subsystems talk over their real links: MAVLink between computers, iceoryx2 inside the MU.

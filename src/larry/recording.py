@@ -1,6 +1,6 @@
 """Recording (R-N-05): every step of one node, as it ran, in a JSON-lines file.
 
-    line 1:  {"node": NAME, "config": {...resolved config...}, "config_hash": H}
+    line 1:  {"node": NAME, "config": {...resolved config...}, "config_hash": H, "schema_hashes": {...}}
     line k:  {"act": {"t": .., "causes": [..]}, "inputs": {port: ..}, "outputs": {port: ..}}
 
 One node per process, so each process records its own node: no recorder
@@ -11,7 +11,9 @@ replay (larry.replay) is the step function applied to the record.
 Values are encoded by the port spec (larry.ports), not by tags: a message is
 the hex of its bytes (iceoryx2's own layout), a Latest is [value, t,
 changed], an Event set is a sorted list of ids, a request is
-[client, seq, message].
+[client, seq, message]. Bytes are only meaningful with the layout they were
+written with: the header holds every message type's schema hash
+(larry.idl), and replay refuses a recording whose layouts have changed.
 """
 
 import json
@@ -20,6 +22,7 @@ from enum import IntEnum
 from pathlib import Path
 from typing import IO, Any, cast, final
 
+from larry.config import Resolved
 from larry.graph import Instance
 from larry.runner import StepRecord
 from larry.message import Message
@@ -123,10 +126,10 @@ class Recorder:
 
     __slots__ = ("_instance", "_file")
 
-    def __init__(self, path: Path, instance: Instance, config: Mapping[str, Json], config_hash: str) -> None:
+    def __init__(self, path: Path, instance: Instance, cfg: Resolved) -> None:
         self._instance = instance
         self._file: IO[str] = path.open("w")
-        self._line({"node": instance.name, "config": config, "config_hash": config_hash})
+        self._line({"node": instance.name, "config": cfg.data, "config_hash": cfg.hash, "schema_hashes": cfg.schema_hashes()})
 
     def _line(self, d: Mapping[str, Json]) -> None:
         _ = self._file.write(json.dumps(d, separators=(",", ":"), allow_nan=False) + "\n")
@@ -144,7 +147,7 @@ class Recorder:
 class Recording:
     """A recording file, read back."""
 
-    __slots__ = ("node", "config", "config_hash", "steps")
+    __slots__ = ("node", "config", "config_hash", "schema_hashes", "steps")
 
     def __init__(self, path: Path) -> None:
         with path.open() as f:
@@ -152,6 +155,7 @@ class Recording:
             self.node: str = head["node"]
             self.config: dict[str, Json] = head["config"]
             self.config_hash: str = head["config_hash"]
+            self.schema_hashes: dict[str, str] = head["schema_hashes"]
             self.steps: list[tuple[Activation, dict[str, Json], dict[str, Json]]] = []
             for line in f:
                 d: dict[str, Json] = json.loads(line)

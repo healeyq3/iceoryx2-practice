@@ -33,7 +33,7 @@
 </head>
 <body>
 
-<div class="note"><p><b>Superseded in part (branch <code>event-driven</code>).</b> The implementation is described in <code>docs/architecture.md</code> and <code>docs/lockstep.md</code> §5–7. Changes from this note: zero logical delay with waves inside an instant (no &delta;, no microsteps in the node API, no static causality check, so D3 and D8 are gone); Event stays a port kind (D1); a data-triggered real-time step gets its receive time (D2); one node per process, always. Sections 2–4 (iceoryx2 facts, patterns, data and control flow per node) still hold.</p></div>
+<div class="note"><p><b>Superseded in part (now on <code>main</code>).</b> The implementation is described in <code>docs/architecture.md</code> and <code>docs/lockstep.md</code> §5–7. Changes from this note: zero logical delay with waves inside an instant (no &delta;, no microsteps in the node API, no static causality check, so D3 and D8 are gone); Event stays a port kind (D1); a data-triggered real-time step gets its receive time (D2); one node per process, always. Sections 2–4 (iceoryx2 facts, patterns, data and control flow per node) still hold.</p></div>
 
 <h1>Data flow, control flow, and logical time</h1>
 <p class="sub">Design note for the redesign on <code>main</code>. Status: proposal. 2026-11-28.<br>

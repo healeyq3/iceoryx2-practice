@@ -5,7 +5,7 @@ Two phases (docs/config.md):
   check (CI / deploy):   base.toml + overlays  -> merge -> validate -> resolved.json
   run   (on the unit):   resolved.json -> verify hashes -> Graph (re-validated: ~35 us)
 
-    uv run python -m larry.config check configs/larry.toml -O configs/zmq.toml -o build/larry.json
+    uv run python -m larry.config check configs/larry.toml -O configs/sim.toml -o build/larry.json
 
 Overlay rules: tables merge, other values replace. If an overlay sets a node's
 `kind`, that node's `params` and `wiring` are replaced, not merged (the base
