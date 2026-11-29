@@ -7,7 +7,7 @@ saw and produced; to-toss.md "log tick inputs").
 - `run_node`: one node, free-running on its own clock. One per process.
 - `run_lockstep`: several nodes in one process, in lockstep (docs/lockstep.md):
   every node reads y^{k-1}, then every node steps, then every node writes.
-  Cross-process lockstep is step 5.
+  Cross-process lockstep is step 6.
 """
 
 import itertools

@@ -11,7 +11,7 @@ Each tick, in this order:
    to base; the control unit reports leave base complete -> drive to task;
    arrival at the task -> park; arrival at base -> idle. "Arrival": within
    `arrive_radius_m` and slower than `arrive_speed_mps`, so that the handover
-   to the control unit happens when the vehicle is nearly stopped.
+   to the control unit happens near standstill.
 4. Publish `Mission` and the `ManeuverRequest` for the phase, every tick
    (latest value). The request is the authority handover; the control unit's
    status echo is its acknowledgement. A `PhaseChange` per phase change.

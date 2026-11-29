@@ -122,9 +122,11 @@ def launch(args: argparse.Namespace, cfg: Resolved, transport_kind: str) -> int:
     units = groups + [[i.name] for i in cfg.graph.instances if i.name not in grouped and i.name not in args.exclude]
     children: list[subprocess.Popen[bytes]] = []
     for names in units:
-        quiet = ["--quiet"] if args.show and not set(names) & set(args.show) else []
+        shown = {s.split(".")[0] for s in args.show}
+        quiet = ["--quiet"] if args.show and not set(names) & shown else []
         mode = ["node", *names] if len(names) == 1 else ["group", *names]
-        cmd = [sys.executable, "-m", "larry.run", *mode, *source, "--transport", transport_kind, *quiet]
+        show = [a for s in args.show for a in ("--show", s)]
+        cmd = [sys.executable, "-m", "larry.run", *mode, *source, "--transport", transport_kind, *quiet, *show]
         children.append(subprocess.Popen(cmd))
     shutdown = Shutdown().install()
     while not shutdown.wait(args.seconds if args.seconds is not None else 3600.0) and args.seconds is None:
@@ -159,12 +161,14 @@ def main() -> None:
     p_group = sub.add_parser("group", parents=[common], help="several nodes in one process, real time")
     p_group.add_argument("names", nargs="+")
     p_group.add_argument("--quiet", action="store_true", help="do not print tick records")
+    for p in (p_node, p_group):
+        p.add_argument("--show", action="append", default=[], metavar="NODE[.PORT]", help="print only these nodes or ports")
     p_lock = sub.add_parser("lockstep", parents=[common], help="all nodes, one process, simulated time")
     p_lock.add_argument("--ticks", type=int, default=100)
     p_lock.add_argument("--show", action="append", default=[], metavar="NODE[.PORT]", help="print only these nodes or ports (repeatable)")
     p_launch = sub.add_parser("launch", parents=[common], help="all nodes, one process each, real time")
     p_launch.add_argument("--seconds", type=float, help="stop after this long (default: on Ctrl+C)")
-    p_launch.add_argument("--show", action="append", default=[], help="print only these nodes (repeatable)")
+    p_launch.add_argument("--show", action="append", default=[], metavar="NODE[.PORT]", help="print only these nodes or ports (repeatable)")
     p_launch.add_argument("--group", action="append", default=[], metavar="A,B,C", help="run these nodes in one process")
     p_launch.add_argument("--exclude", action="append", default=[], metavar="NAME", help="do not start this node")
     args = parser.parse_args()
@@ -182,7 +186,7 @@ def main() -> None:
         clock = MonotonicClock(shutdown)
         t0 = clock.now()
         make = with_links(cfg, process_transports(transport_kind), udp=True)
-        on_tick = None if args.quiet else (lambda r: print_record(r, t0))
+        on_tick = None if args.quiet else (lambda r: print_record(r, t0, set(args.show)))
         if args.mode == "group":
             pairs = [(i, make(i.name)) for i in instances]
             run_lockstep(pairs, clock, cfg.run.period_ns, None, on_tick=on_tick, shutdown=shutdown)
