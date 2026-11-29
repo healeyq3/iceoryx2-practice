@@ -12,7 +12,7 @@ sensor's own period (R-N-01):
 | ultrasonic | Stream | Every 0.1 s             | distance to the wall + seeded noise         |
 | lidar      | Stream | Every 0.1 s, +0.05 s    | same, own noise; inf beyond `lidar_range_m` |
 | battery    | State  | Every 1 s               | charge: drains with time and distance       |
-| truth      | State  | Every physics step      | Larry's true state, for the fake control unit |
+| truth      | State  | every step              | Larry's true state, for the fake control unit |
 
 Each output is stamped with its sample time t: the world is the source of
 sample times in sim.
@@ -40,43 +40,66 @@ LIDAR_NOISE: Final = 3
 @dataclass(frozen=True, slots=True)
 class Inputs:
     actuation: Annotated[tuple[Actuation, ...], StreamIn(Actuation)]
+    """Acceleration commands from the fake control unit (m/s^2, local frame). The latest is held."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Outputs:
     ultrasonic: Annotated[tuple[Distance, ...], StreamOut(Distance)] = ()
+    """Distance to the wall ahead (m), on the ultrasonic tick."""
     lidar: Annotated[tuple[Distance, ...], StreamOut(Distance)] = ()
+    """Distance to the wall ahead (m; inf out of range), on the lidar tick."""
     battery: Annotated[Battery | None, StateOut(Battery)] = None
+    """State of charge (0 to 1), on the battery tick."""
     truth: Annotated[VehicleState | None, StateOut(VehicleState)] = None
+    """Larry's true state (local frame), written every step."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class World:
+    """The simulated world: Larry's true motion and battery."""
+
     position: Vec
+    """m, local frame."""
     velocity: Vec = (0.0, 0.0)
+    """m/s, local frame."""
     acceleration: Vec = (0.0, 0.0)  # held until the next actuation message
     t: Time | None = None  # time of `position`; None before the first step
     hit: bool = False
+    """Latched: Larry hit the wall and stays there."""
     charge: float = 1.0
+    """State of charge, 0 (empty) to 1 (full)."""
 
 
 @register("fake.sim_world")
 @final
 @dataclass(frozen=True, slots=True)
 class SimWorld(AbstractNode[World, Inputs, Outputs]):
+    """The vehicle, the world and the sensor pipelines (sim only); see the module docstring.
+
+    Triggers: four Every periods (physics, ultrasonic, lidar, battery).
+    Each step integrates to t, writes the outputs whose period ticked, then
+    takes the newest actuation, which applies from t on.
+    """
+
     physics_s: float = 0.02
     sensor_s: float = 0.1
     battery_s: float = 1.0
     start_x_m: float = 0.0
     wall_x_m: float = 30.0
     noise_m: float = 0.02
+    """Ultrasonic noise, standard deviation (m)."""
     lidar_range_m: float = 40.0
     lidar_noise_m: float = 0.05
+    """Lidar noise, standard deviation (m)."""
     battery_initial: float = 1.0
+    """Charge at t0 (0 to 1)."""
     battery_drain_per_s: float = 0.0
+    """Charge lost per second (fraction/s)."""
     battery_drain_per_m: float = 0.0
+    """Charge lost per metre driven (fraction/m)."""
     seed: int = 0
     name: str = "sim_world"
 

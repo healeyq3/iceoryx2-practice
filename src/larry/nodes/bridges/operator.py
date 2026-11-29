@@ -35,7 +35,7 @@ from larry.mavlink.translate import (
     heartbeat,
     operator_from_mavlink,
     state_to_mavlink,
-    status,
+    status as larry_status,
 )
 from larry.messages import (
     CommandResult,
@@ -59,23 +59,33 @@ from larry.core.triggers import Activation, Deadline, Every, OnWrite, Triggers
 @dataclass(frozen=True, slots=True)
 class Inputs:
     uplink: Annotated[tuple[MavlinkFrame, ...], StreamIn(MavlinkFrame, depth=LINK_DEPTH)]
+    """Frames from the operator."""
     verdicts: Annotated[tuple[Response[CommandVerdict], ...], ReplyIn(CommandVerdict)]
+    """The mission's replies to this bridge's `commands` requests."""
     mission: Annotated[Latest[Mission], StateIn(Mission)]
+    """For LARRY_STATUS telemetry."""
     vehicle_state: Annotated[Latest[VehicleState], StateIn(VehicleState)]
+    """For LOCAL_POSITION_NED telemetry."""
     obstacle: Annotated[Latest[Obstacle], StateIn(Obstacle)]
+    """For the obstacle distance in LARRY_STATUS."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Outputs:
     downlink: Annotated[tuple[MavlinkFrame, ...], StreamOut(MavlinkFrame)] = ()
+    """Frames to the operator: acks, heartbeats, telemetry."""
     commands: Annotated[tuple[Outgoing[OperatorCommand], ...], RequestOut(OperatorCommand, CommandVerdict)] = ()
+    """One request to the mission per new command ID."""
     operator_link: Annotated[LinkStatus | None, StateOut(LinkStatus)] = None
+    """Written only when the link goes up or down."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class BridgeState:
+    """What the operator bridge carries from one step to the next."""
+
     seq: int = 0  # MAVLink sequence number
     request_seq: int = 0  # the last request sent to the mission
     replies: Replies = field(default_factory=Replies)
@@ -87,6 +97,13 @@ class BridgeState:
 @final
 @dataclass(frozen=True, slots=True)
 class OperatorBridge(AbstractNode[BridgeState, Inputs, Outputs]):
+    """The MU end of the operator link (R-F-06, R-F-07, R-I-01..03); see the module docstring.
+
+    Triggers: OnWrite uplink and verdicts, Deadline uplink, Every heartbeat and telemetry.
+    One step: ack the verdicts that came back, turn new commands into requests,
+    then send heartbeat and telemetry when their periods tick.
+    """
+
     heartbeat_s: float = 1.0
     telemetry_s: float = 1.0
     link_timeout_s: float = 5.0
@@ -111,6 +128,7 @@ class OperatorBridge(AbstractNode[BridgeState, Inputs, Outputs]):
         t = act.t
         replies, connected, last_answered, request_seq = state.replies, state.connected, state.last_answered, state.request_seq
         send: list[MavMessage] = []
+        # Verdicts: the mission's replies to requests this bridge sent earlier in this instant (an earlier wave).
         for v in inputs.verdicts:
             replies, reply = replies.answer(v.response.command_id, RESULTS[CommandResult(v.response.result)])
             send += [reply] if reply is not None else []
@@ -146,10 +164,11 @@ class OperatorBridge(AbstractNode[BridgeState, Inputs, Outputs]):
         return new_state, Outputs(frames, tuple(requests), link)
 
     def status(self, mission: Mission | None, obstacle: Obstacle | None, last_answered: int, t: int) -> MavMessage:
+        """The LARRY_STATUS telemetry message at t. No mission yet: phase UNKNOWN. No obstacle picture: NaN."""
         obstacle_m = obstacle.distance_m if obstacle is not None else math.nan
         if mission is None:
-            return status(t, phase=dialect.LARRY_PHASE_UNKNOWN, health=0, last_command_id=last_answered, obstacle_m=obstacle_m)
-        return status(
+            return larry_status(t, phase=dialect.LARRY_PHASE_UNKNOWN, health=0, last_command_id=last_answered, obstacle_m=obstacle_m)
+        return larry_status(
             t,
             phase=PHASES[Phase(mission.phase)],
             health=health_to_mavlink(mission.health),

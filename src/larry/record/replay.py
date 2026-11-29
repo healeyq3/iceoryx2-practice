@@ -31,24 +31,39 @@ from larry.record.recording import Json, Recording, decode_inputs, decode_value,
 @final
 @dataclass(frozen=True, slots=True)
 class Difference:
+    """The first output that replay produced differently from the recording."""
+
     step: int
+    """The index of the step in the recording (0: the first)."""
     t: int
-    """Since the recording's first step."""
+    """Nanoseconds since the recording's first step."""
     port: str
+    """The output field that differs (a port, or the WakeAt field)."""
     recorded: str
+    """The recorded value, decoded (repr)."""
     replayed: str
-    """The port's value, decoded (repr)."""
+    """The replayed value, decoded (repr)."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class ReplayResult:
+    """The outcome of replaying one node's recording."""
+
     node: str
     steps: int
+    """Steps replayed: all of them, or up to and including the first difference."""
     first_difference: Difference | None
+    """None: every output matched."""
 
 
 def replay(rec: Recording, params: dict[str, Any] | None = None) -> ReplayResult:
+    """Rebuild the recorded node, step it on the recorded activations and inputs, and compare its outputs.
+
+    `params` overrides the node's recorded params ("what if"). Stops at the
+    first difference. Raises ConfigError if a message layout changed since the
+    recording (the recorded bytes would be unreadable).
+    """
     data = rec.config if not params else merge(rec.config, {"nodes": {rec.node: {"params": params}}})
     resolved = resolve(data)
     if (now := resolved.schema_hashes()) != rec.schema_hashes:
@@ -66,6 +81,7 @@ def replay(rec: Recording, params: dict[str, Any] | None = None) -> ReplayResult
                 spec = instance.outputs.get(port)  # None: the WakeAt field (a plain time)
 
                 def show(j: Json) -> str:
+                    """The value decoded by its spec, as a repr (the WakeAt field: as is)."""
                     return repr(j if spec is None else decode_value(spec, j))
 
                 return ReplayResult(rec.node, k + 1, Difference(k, act.t - t0, port, show(recorded[port]), show(replayed[port])))
@@ -73,6 +89,10 @@ def replay(rec: Recording, params: dict[str, Any] | None = None) -> ReplayResult
 
 
 def _parse_set(items: list[str]) -> dict[str, dict[str, Any]]:
+    """`--set NODE.PARAM=VALUE` items -> {node: {param: value}}.
+
+    VALUE is parsed as JSON, so a string needs quotes. "" and "nan" stay strings.
+    """
     out: dict[str, dict[str, Any]] = {}
     for item in items:
         key, sep, value = item.partition("=")
@@ -85,6 +105,10 @@ def _parse_set(items: list[str]) -> dict[str, dict[str, Any]]:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """`larry replay`: replay every `.rec` file of a directory and print one line per node.
+
+    Exits 1 if a node differs, unless `--set` was given (then a difference is the expected answer).
+    """
     parser = argparse.ArgumentParser(prog="larry replay", description="Replay recorded nodes and check their outputs.")
     parser.add_argument("directory", type=Path, help="a --record directory of larry.runtime.launch (one .rec per node)")
     parser.add_argument("--set", action="append", default=[], metavar="NODE.PARAM=VALUE", help="what if (repeatable)")

@@ -8,7 +8,8 @@ Written 2026-11-28 for the next session. Pick up here.
 - Checks at that commit: `uv run pytest -q` 175 passed (about 20 s); `uv run basedpyright` 0 errors, 0 warnings (strict, also enforced by `tests/test_types.py`).
 - Tags: `tick-model` (the old fixed-tick main), `first-pass` (the first pass at steps 4–8; `docs/lessons-learned.md` cites it).
 - The branch `step-4-outside-world` still exists locally and on GitHub; its tip is `first-pass`. Deleting it was blocked by a permission check; the owner can run `git branch -D step-4-outside-world && git push origin --delete step-4-outside-world`.
-- The review found 14 bugs (B1–B14) and 10 simplifications (S1–S10): `docs/review-2026-11-28.md`. Nothing is fixed yet.
+- The review found 14 bugs (B1–B14) and 10 simplifications (S1–S10): `docs/review-2026-11-28.md`. The docstring pass (2026-11-29) added B15–B20 and owner questions Q1–Q6 there. Nothing is fixed yet.
+- Every public class and function now has a docstring (2026-11-29); read them with the code.
 
 ## 2 Read first
 

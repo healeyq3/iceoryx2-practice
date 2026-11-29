@@ -27,20 +27,26 @@ from fakes.operator import OperatorState, parse_script, step
 @dataclass(frozen=True, slots=True)
 class Inputs:
     downlink: Annotated[tuple[MavlinkFrame, ...], StreamIn(MavlinkFrame, depth=LINK_DEPTH)]
+    """Frames from the mission unit: acks and telemetry."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Outputs:
     uplink: Annotated[tuple[MavlinkFrame, ...], StreamOut(MavlinkFrame)] = ()
+    """Frames to the mission unit: commands, retries, heartbeats."""
     wake: Annotated[Time | None, WakeAt()] = None
+    """The next script entry or retry, whichever is first. None: neither."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class ScriptState:
+    """The fake operator's state: its link and its place in the script."""
+
     link: OperatorState = field(default_factory=OperatorState)
     start: Time = 0
+    """t0; script times are relative to it."""
     next_order: int = 0  # index into the script
 
 
@@ -48,7 +54,10 @@ class ScriptState:
 @final
 @dataclass(frozen=True, slots=True)
 class FakeOperator(AbstractNode[ScriptState, Inputs, Outputs]):
+    """A scripted operator (computer 3, sim only); see the module docstring."""
+
     script: str = ""
+    """`"<seconds after start> <command> [args]; ..."` (fakes.operator.parse_script)."""
     retry_s: float = 1.0  # a slow, lossy link: retry rarely
     heartbeat_s: float = 1.0
     name: str = "operator"
@@ -76,4 +85,5 @@ class FakeOperator(AbstractNode[ScriptState, Inputs, Outputs]):
         if next_order < len(script):
             wakes.append(start + seconds(script[next_order][0]))
         wake = min(wakes, default=None)
+        # WakeAt must lie in the future; a time at or before t would be due again at once.
         return ScriptState(link, start, next_order), Outputs(frames, wake if wake is not None and wake > t else None)

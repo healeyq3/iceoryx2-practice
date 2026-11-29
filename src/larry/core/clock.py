@@ -1,8 +1,11 @@
 """Clocks and shutdown.
 
-Decision logic never reads a clock (docs/about-larry.md, R-N-03). The conductor and the
-real-time loop get a
-`AbstractClock` injected and pass the step time `t` into the logic.
+Decision logic never reads a clock (docs/about-larry.md, R-N-03). The real-time
+loop (larry.runtime.realtime) gets an `AbstractClock` injected and passes the
+step time `t` into the logic. The sim conductor (larry.runtime.sim) needs no
+clock: its time is logical.
+
+All times are integer nanoseconds (`Time`, `Duration`).
 
 - `MonotonicClock`: real time (CLOCK_MONOTONIC), for normal runs.
 - `ManualClock`: time moves only when told to. Tests and, later, sim/replay.
@@ -27,12 +30,18 @@ from larry.core.abstract import Module
 # Time and int as the same type. Integer nanoseconds so step times compare
 # exactly (bit-for-bit replay); floats would accumulate rounding error.
 type Time = int
-"""Nanoseconds since the clock's epoch. The epoch is arbitrary but fixed per clock."""
+"""A point in time: integer nanoseconds since the clock's epoch.
+
+The epoch is arbitrary but fixed per clock. In sim it is the conductor's t0
+(usually 0). In real time it is CLOCK_MONOTONIC's epoch (about the host's boot).
+Compare times only within one run.
+"""
 
 type Duration = int
-"""Nanoseconds."""
+"""A length of time: integer nanoseconds. Build one from seconds with `seconds()`."""
 
 NS_PER_S = 1_000_000_000
+"""Nanoseconds per second."""
 
 
 def seconds(s: float) -> Duration:
@@ -46,7 +55,8 @@ class AbstractClock(Module, abc.ABC):
     __slots__ = ()
 
     @abc.abstractmethod
-    def now(self) -> Time: ...
+    def now(self) -> Time:
+        """The current time of this clock, in nanoseconds since its epoch."""
 
     @abc.abstractmethod
     def sleep_until(self, t: Time) -> None:
@@ -55,7 +65,11 @@ class AbstractClock(Module, abc.ABC):
 
 @final
 class Shutdown:
-    """Turns SIGINT/SIGTERM into a flag plus a wakeup for anyone sleeping.
+    """The process's shutdown request: SIGINT/SIGTERM become a flag plus a wakeup.
+
+    One per process. The node process (`larry.runtime.proc`) creates and installs
+    it in real-time mode. The real-time loop (`larry.runtime.realtime`) checks
+    `requested` between steps; the WaitSet also watches `fileno()`.
 
     Uses the self-pipe trick: the signal handler writes one byte to a pipe, and
     `wait` sleeps in `select` on that pipe. So a sleep ends immediately on
@@ -89,6 +103,7 @@ class Shutdown:
 
     @property
     def requested(self) -> bool:
+        """True after a signal or a `request()`. Never resets."""
         return self._requested
 
     def fileno(self) -> int:
@@ -124,10 +139,12 @@ class MonotonicClock(AbstractClock):
 
     @override
     def now(self) -> Time:
+        """`time.monotonic_ns()`."""
         return time.monotonic_ns()
 
     @override
     def sleep_until(self, t: Time) -> None:
+        """Sleep until `t`, or until shutdown is requested (if a `Shutdown` was given)."""
         remaining_s = (t - self.now()) / NS_PER_S
         if remaining_s <= 0:
             return
@@ -140,9 +157,13 @@ class MonotonicClock(AbstractClock):
 @final
 @dataclass(slots=True)
 class ManualClock(AbstractClock):
-    """Time moves only when told to. `sleep_until(t)` jumps to `t` instantly."""
+    """Time moves only when told to. `sleep_until(t)` jumps to `t` instantly.
+
+    For tests: a test sets or advances `t` by hand, so time is exact and no test waits.
+    """
 
     t: Time = 0
+    """The current time (ns). `now()` returns it."""
 
     @override
     def now(self) -> Time:
@@ -154,4 +175,5 @@ class ManualClock(AbstractClock):
             self.t = t
 
     def advance(self, dt: Duration) -> None:
+        """Move time forward by `dt` nanoseconds."""
         self.t += dt

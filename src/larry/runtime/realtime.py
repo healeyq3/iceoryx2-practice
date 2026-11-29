@@ -28,9 +28,14 @@ from larry.core.triggers import Schedule
 @final
 @dataclass(slots=True)
 class RealTimeStats:
+    """What `run_realtime` reports when it returns (and passes to `stop` on each pass)."""
+
     steps: int = 0
+    """Steps taken (one per activation)."""
     missed_ticks: int = 0
+    """Timer ticks skipped because the loop was late by more than a period (from the Schedule)."""
     max_lag: Duration = 0
+    """The largest clock.now() - act.t at a step: how late the loop ran, at worst."""
 
 
 def run_realtime(
@@ -42,19 +47,37 @@ def run_realtime(
     *,
     stop: Callable[[RealTimeStats], bool] | None = None,
 ) -> RealTimeStats:
-    """Run until shutdown (or until `stop(stats)` is true). `ports_of`: watched service -> input ports."""
+    """Run one node in real time, in this process, until shutdown (or until `stop(stats)` is true).
+
+    Called by the node process (`larry.runtime.proc`) in real-time mode, once per process.
+    t0 is `clock.now()` at the call: the Start activation and the timer phases count from it.
+
+    Args:
+        runner: the node, its state not yet started (`run_realtime` calls `runner.start()`).
+        waiter: blocks on the iceoryx2 WaitSet; it watches the services in `ports_of` and the shutdown signal.
+        clock: the source of t for every step (monotonic; the node never reads it).
+        shutdown: set by the signal handler; checked once per pass.
+        ports_of: watched service name -> the node's input ports on it that have an OnWrite or
+            Deadline trigger. One service can feed more than one port (a client's RequestOut and ReplyIn).
+        stop: tests use it to end the run after some steps.
+
+    Returns:
+        The stats of the run.
+    """
     stats = RealTimeStats()
     runner.start()
     schedule = Schedule.of(runner.instance.node.triggers(), clock.now())
     while not shutdown.requested and not (stop is not None and stop(stats)):
-        nxt = schedule.next_time()
-        notified = waiter.wait(None if nxt is None else nxt - clock.now())
+        # Sleep until a watched input is notified, or the next timer or deadline is due.
+        next_due = schedule.next_time()
+        notified = waiter.wait(None if next_due is None else next_due - clock.now())
         now = clock.now()
+        # A notified input counts as written at the receive time.
         for service in sorted(notified):
             for port in ports_of[service]:
                 schedule.written(port, now)
         act = schedule.take(now)
-        if act is None:
+        if act is None:  # woken early (a spurious wake, or a write that only re-armed a Deadline)
             continue
         stats.max_lag = max(stats.max_lag, clock.now() - act.t)
         runner.step(act)

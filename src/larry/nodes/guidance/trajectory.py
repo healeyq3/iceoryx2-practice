@@ -31,9 +31,14 @@ from larry.core.triggers import Activation, Every, Triggers
 
 
 def along(start: Vec, goal: Vec, position: Vec, lookahead: float) -> Vec:
-    """The unit direction toward the point `lookahead` ahead of the closest point on start -> goal."""
+    """The unit direction toward the point `lookahead` (m) ahead of the closest point on start -> goal.
+
+    The carrot point stays on the segment: it is the goal near the end.
+    A zero-length segment aims at the goal. At the carrot point itself: (0, 0).
+    """
     dx, dy = goal[0] - start[0], goal[1] - start[1]
     length2 = dx * dx + dy * dy
+    # s: the closest point on the segment, as a fraction of its length (0 at start, 1 at goal).
     s = 0.0 if length2 == 0.0 else max(0.0, min(1.0, ((position[0] - start[0]) * dx + (position[1] - start[1]) * dy) / length2))
     length = math.sqrt(length2)
     ahead = 1.0 if length == 0.0 else min(1.0, s + lookahead / length)
@@ -43,12 +48,16 @@ def along(start: Vec, goal: Vec, position: Vec, lookahead: float) -> Vec:
 
 
 def speed_to(d: float, cruise: float, decel: float, gain: float) -> float:
-    """Cruise, slowing to stop at distance d."""
+    """Cruise, slowing to stop at distance d: min(cruise, sqrt(2 decel d), gain d) (m/s). d must be >= 0."""
     return min(cruise, math.sqrt(2.0 * decel * d), gain * d)
 
 
 def limit_forward(v: Vec, obstacle_m: float, margin: float, decel: float) -> Vec:
-    """Limit the +x speed to what stops `margin` short of an obstacle `obstacle_m` ahead (NaN: no forward motion)."""
+    """Limit the +x speed to what stops `margin` short of an obstacle `obstacle_m` ahead.
+
+    NaN (unknown): no forward motion. inf (nothing in range): no limit.
+    Within `margin`: no forward motion. The y component and reverse motion stay.
+    """
     if math.isnan(obstacle_m):
         return (min(v[0], 0.0), v[1])
     vmax = math.sqrt(2.0 * decel * max(0.0, obstacle_m - margin))  # inf for inf
@@ -59,21 +68,31 @@ def limit_forward(v: Vec, obstacle_m: float, margin: float, decel: float) -> Vec
 @dataclass(frozen=True, slots=True)
 class Inputs:
     mission: Annotated[Latest[Mission], StateIn(Mission)]
+    """The phase: guidance only while the mission unit has authority."""
     path: Annotated[Latest[Path], StateIn(Path)]
     vehicle_state: Annotated[Latest[VehicleState], StateIn(VehicleState)]
+    """Position and velocity (local frame). Older than `max_age_s`: stale, hold."""
     obstacle: Annotated[Latest[Obstacle], StateIn(Obstacle)]
+    """Nearest obstacle ahead (+x, m). Older than `max_age_s`: unknown, no forward motion."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Outputs:
     guidance: Annotated[tuple[Guidance, ...], StreamOut(Guidance)] = ()
+    """One velocity setpoint (m/s, local frame) per step with authority; empty without."""
 
 
 @register("guidance.trajectory")
 @final
 @dataclass(frozen=True, slots=True)
 class Trajectory(AbstractNode[None, Inputs, Outputs]):
+    """Velocity setpoints along the path (R-F-03, R-N-01); the module docstring has the rules.
+
+    Stateless. Triggers: Every 1/`rate_hz`: guidance is periodic, so it does
+    not react to each vehicle state.
+    """
+
     rate_hz: float = 10.0
     cruise_mps: float = 2.0
     decel_mps2: float = 0.5
@@ -98,7 +117,7 @@ class Trajectory(AbstractNode[None, Inputs, Outputs]):
         return state, Outputs(() if v is None else (Guidance(Header(act.t), v),))
 
     def setpoint(self, inputs: Inputs, t: Time) -> Vec | None:
-        """None: no authority, write nothing. Else the velocity setpoint."""
+        """The velocity setpoint at t (m/s). None: no authority, write nothing. (0, 0): hold."""
         mission, path, vehicle, obstacle = inputs.mission.value, inputs.path.value, inputs.vehicle_state.value, inputs.obstacle.value
         if mission is None or not has_authority(mission.phase):
             return None
@@ -111,4 +130,5 @@ class Trajectory(AbstractNode[None, Inputs, Outputs]):
         return limit_forward((direction[0] * speed, direction[1] * speed), ahead, self.obstacle_margin_m, self.obstacle_decel_mps2)
 
     def fresh(self, stamp: Time, t: Time) -> bool:
+        """Is a message stamped `stamp` at most `max_age_s` old at t?"""
         return t - stamp <= seconds(self.max_age_s)

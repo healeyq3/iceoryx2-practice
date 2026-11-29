@@ -51,28 +51,38 @@ from fakes.noise import rng
 
 ESTIMATE_NOISE: Final = 2  # noise stream id (fakes.noise)
 STOPPED_MPS: Final = 0.05
+"""Slower than this counts as stopped (m/s), for `done`."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Inputs:
     uplink: Annotated[tuple[MavlinkFrame, ...], StreamIn(MavlinkFrame, depth=LINK_DEPTH)]
+    """Frames from the mission unit: guidance, commands, heartbeats."""
     truth: Annotated[Latest[VehicleState], StateIn(VehicleState)]
+    """Larry's true state from the sim world; the "estimate" is this plus noise."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Outputs:
     downlink: Annotated[tuple[MavlinkFrame, ...], StreamOut(MavlinkFrame)] = ()
+    """Frames to the mission unit: state, status, acks, heartbeats."""
     actuation: Annotated[tuple[Actuation, ...], StreamOut(Actuation)] = ()
+    """The commanded acceleration (m/s^2, local frame), on the control tick."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class CuState:
+    """The fake control unit's state, carried from one step to the next."""
+
     seq: int = 0
+    """The next MAVLink sequence number."""
     inbox: Inbox = field(default_factory=Inbox)
+    """Command IDs already applied (each command applies once)."""
     heard_mu: bool = False
+    """A HEARTBEAT from the MU has arrived. Before that: HOLD, and no controlled stop on silence."""
     stopped: bool = False  # controlled stop (MU heartbeat lost): latched
     braking: bool = False  # emergency brake: latched
     maneuver: Maneuver = Maneuver.HOLD  # the newest maneuver the MU requested
@@ -85,10 +95,13 @@ class CuState:
 @final
 @dataclass(frozen=True, slots=True)
 class FakeControlUnit(AbstractNode[CuState, Inputs, Outputs]):
+    """The control unit (computer 2, sim only); the module docstring has the triggers and rules."""
+
     control_s: float = 0.02  # 50 Hz: state to the MU at 50 Hz (R-N-01)
     heartbeat_s: float = 1.0
     heartbeat_timeout_s: float = 3.0
     gain_per_s: float = 2.0
+    """Velocity controller gain: acceleration = gain * velocity error (1/s)."""
     max_accel_mps2: float = 1.0
     brake_decel_mps2: float = 6.0
     leave_distance_m: float = 3.0
@@ -118,6 +131,7 @@ class FakeControlUnit(AbstractNode[CuState, Inputs, Outputs]):
         s, send = self.receive(state, inputs.uplink, t, position)
         if act.missed("uplink") and s.heard_mu:
             s = replace(s, stopped=True)
+        # A maneuver that came before the first truth has no origin yet: start it here.
         if s.origin is None and position is not None:
             s = replace(s, origin=position)
 
@@ -132,6 +146,11 @@ class FakeControlUnit(AbstractNode[CuState, Inputs, Outputs]):
         return replace(s, seq=seq), Outputs(frames, actuation)
 
     def receive(self, s: CuState, frames: tuple[MavlinkFrame, ...], t: Time, position: Vec | None) -> tuple[CuState, list[MavMessage]]:
+        """Apply the uplink frames. Returns the new state and the acks to send.
+
+        `position` is the true position at t: a new maneuver starts there.
+        Every copy of a known command is acked; an unknown command gets UNSUPPORTED.
+        """
         send: list[MavMessage] = []
         for m in unpack(frames):
             if isinstance(m, Heartbeat):
@@ -158,6 +177,7 @@ class FakeControlUnit(AbstractNode[CuState, Inputs, Outputs]):
         return s.maneuver if s.heard_mu and not s.stopped else Maneuver.HOLD
 
     def target(self, s: CuState, truth: VehicleState) -> Vec:
+        """The target velocity (m/s, local frame) for the executed maneuver. The brake gives (0, 0)."""
         if s.braking:
             return (0.0, 0.0)
         match self.maneuver(s):
@@ -169,9 +189,11 @@ class FakeControlUnit(AbstractNode[CuState, Inputs, Outputs]):
                 return (0.0, 0.0)
 
     def travelled(self, s: CuState, truth: VehicleState) -> float:
+        """Distance (m) from where the maneuver started. 0.0 if that is not known."""
         return 0.0 if s.origin is None else distance(vec(truth.position), s.origin)
 
     def done(self, s: CuState, truth: VehicleState) -> bool:
+        """The `done` flag of ControlUnitStatus: LEAVE_BASE driven and stopped, or PARK stopped. Else False."""
         stopped = norm(vec(truth.velocity)) < STOPPED_MPS
         match self.maneuver(s):
             case Maneuver.LEAVE_BASE:
@@ -182,12 +204,14 @@ class FakeControlUnit(AbstractNode[CuState, Inputs, Outputs]):
                 return False
 
     def control(self, s: CuState, truth: VehicleState) -> Vec:
+        """The acceleration (m/s^2): proportional on velocity error, limited to max_accel (brake_decel when braking)."""
         target, velocity = self.target(s, truth), vec(truth.velocity)
         error = (target[0] - velocity[0], target[1] - velocity[1])
         limit = self.brake_decel_mps2 if s.braking else self.max_accel_mps2
         return clamp_norm((self.gain_per_s * error[0], self.gain_per_s * error[1]), limit)
 
     def estimate(self, truth: VehicleState) -> VehicleState:
+        """The state sent to the MU: the truth plus seeded Gaussian noise, with the truth's stamp."""
         r = rng(self.seed, ESTIMATE_NOISE, truth.header.stamp_ns)
         p, v = self.position_noise_m, self.velocity_noise_mps
         return VehicleState(

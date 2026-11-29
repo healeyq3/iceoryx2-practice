@@ -67,6 +67,8 @@ def _produced(r: StepRecord) -> str:
 
 
 def printer(name: str, t0: int) -> OnStep:
+    """The --show hook: one line per step that writes something (time since t0, causes, outputs)."""
+
     def show(r: StepRecord) -> None:
         produced = _produced(r)
         if produced:
@@ -77,6 +79,7 @@ def printer(name: str, t0: int) -> OnStep:
 
 
 def tracer(path: Path) -> OnStep:
+    """The --trace hook: append `act | inputs | outputs` per step, so tests can compare two runs line by line."""
     f = path.open("a")
 
     def write(r: StepRecord) -> None:
@@ -87,6 +90,11 @@ def tracer(path: Path) -> OnStep:
 
 
 def main() -> None:
+    """Load the artifact, build this node's runner on iceoryx2, then run it.
+
+    Sim (--control given): serve the conductor's commands (larry.runtime.remote.serve).
+    Real time: install the signal handler and run `run_realtime` until shutdown.
+    """
     parser = argparse.ArgumentParser(description="Run one node.")
     parser.add_argument("name")
     parser.add_argument("--resolved", type=Path, required=True)
@@ -115,7 +123,7 @@ def main() -> None:
         hooks.append(printer(instance.name, 0 if sim else clock.now()))  # sim: t is logical, from 0
 
     runner = NodeRunner(instance, transport, each_step(hooks))
-    if shutdown is None:
+    if shutdown is None:  # sim: the conductor owns time
         r, w = (int(fd) for fd in args.control.split(","))
         with os.fdopen(r, "r") as commands, os.fdopen(w, "w") as answers:
             serve(runner, commands, answers)

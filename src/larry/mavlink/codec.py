@@ -14,6 +14,7 @@ from larry.mavlink import dialect
 from larry.messages import Header, MavlinkFrame
 
 type MavMessage = dialect.MAVLink_message
+"""Any decoded MAVLink message of our dialect."""
 
 MAX_FRAME = 280  # MavlinkFrame.data
 LINK_DEPTH = 32  # frames a link input (a StreamIn of MavlinkFrame) buffers between two steps
@@ -36,6 +37,7 @@ OPERATOR = Endpoint(255, dialect.MAV_COMP_ID_MISSIONPLANNER)
 
 
 def encode(msg: MavMessage, src: Endpoint, seq: int) -> bytes:
+    """One MAVLink v2 frame from `src`, with sequence number `seq` mod 256."""
     mav = dialect.MAVLink(None, src.system, src.component)
     mav.seq = seq % 256
     return msg.pack(mav)
@@ -50,12 +52,14 @@ def decode(data: bytes) -> MavMessage | None:
 
 
 def to_frame(data: bytes, t: Time) -> MavlinkFrame:
+    """Wrap frame bytes in a MavlinkFrame message stamped t. Raises ValueError above MAX_FRAME bytes."""
     if len(data) > MAX_FRAME:
         raise ValueError(f"MAVLink frame of {len(data)} bytes exceeds {MAX_FRAME}")
     return MavlinkFrame(Header(t), len(data), tuple(data))
 
 
 def frame_bytes(frame: MavlinkFrame) -> bytes:
+    """The frame bytes of a MavlinkFrame (the first `length` bytes of its fixed-size buffer)."""
     return bytes(frame.data[: frame.length])
 
 
@@ -74,6 +78,7 @@ def unpack(frames: tuple[MavlinkFrame, ...]) -> list[MavMessage]:
 
 
 def to_ms(stamp_ns: Time) -> int:
+    """A stamp (ns) as MAVLink `time_boot_ms`: truncated to ms, wrapped to uint32."""
     return (stamp_ns // NS_PER_MS) % MS_WRAP
 
 

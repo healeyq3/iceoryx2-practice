@@ -33,7 +33,10 @@ Semantics every transport provides:
 - Event: the set of ids written since the reader's last step. Repeats
   collapse; there is no order and no payload. Any number of writers.
 - Request: a client sends requests; the one server answers each request in
-  the step that receives it; the reply goes to that client only.
+  the step that receives it; the reply goes to that client only. Requests do
+  not build up at the server: an unanswered request is a contract error
+  (larry.runtime.runner). Between two server steps, requests wait in the
+  transport. A client gets no timeout: it declares a timer if it needs one.
 
 Nodes never name services: the graph (larry.system.graph) wires ports to services.
 """
@@ -56,28 +59,52 @@ MAX_DEPTH: Final = 64
 @final
 @dataclass(frozen=True, slots=True)
 class Latest[T]:
-    """A State input: the latest value, or None if it was never written."""
+    """What a State input field holds: the service's latest value, its write time, and `changed`.
+
+    The runner (larry.runtime.runner) builds one per State input on each step.
+    A State keeps only its last write, so a reader sees the latest value even if
+    it started after the write.
+    `value` and `t` are None together, and only before the first write to the
+    service. This happens at `Start` (the writer has not stepped yet), and on an
+    `external` service before its driver writes. Handle None in the node.
+    """
 
     value: T | None
+    """The latest value written (None: never written)."""
     t: Time | None
-    """Write time of `value` (None: never written)."""
+    """Write time of `value`: the writer's step time (None: never written)."""
     changed: bool
-    """True if written since this node's previous step."""
+    """True if written since this node's previous step.
+
+    The transport counts the writes to each State. The runner compares that
+    count with the count at this reader's previous step. So the first read after
+    any write is True, also if the value is equal to the old one. Never written: False.
+    """
 
 
 @final
 @dataclass(frozen=True, slots=True, order=True)
 class RequestId:
-    """Which request a reply answers. Deterministic: the client's name and its sequence number."""
+    """Which request a reply answers. Deterministic: the client's name and its sequence number.
+
+    The transport builds it when the server takes a request. No random or
+    transport-specific id is used, so replay sees the same ids as the run.
+    """
 
     client: str
+    """The client node's instance name."""
     seq: int
+    """The client's `Outgoing.seq` for this request."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Incoming[Q]:
-    """A request, as the server sees it."""
+    """A request, as the server sees it: one element of a RequestIn field.
+
+    The server's transport endpoint creates it. The server copies `id` into the
+    `Reply.to` of its answer, in the same step.
+    """
 
     id: RequestId
     request: Q
@@ -86,7 +113,11 @@ class Incoming[Q]:
 @final
 @dataclass(frozen=True, slots=True)
 class Reply[R]:
-    """The server's answer to one request."""
+    """The server's answer to one request: one element of a ReplyOut field.
+
+    The server node creates it. `to` is the `id` of an `Incoming` of this step.
+    The runner sends it to that client only, and rejects a reply to any other id.
+    """
 
     to: RequestId
     response: R
@@ -95,7 +126,13 @@ class Reply[R]:
 @final
 @dataclass(frozen=True, slots=True)
 class Outgoing[Q]:
-    """A request, as the client sends it. `seq` must increase from one request to the next."""
+    """A request, as the client sends it: one element of a RequestOut field.
+
+    The client node creates it and picks `seq`. `seq` must increase from one
+    request to the next on that port (the runner checks this; start at 1).
+    The client does not name itself: the runner adds its instance name, which
+    makes the server's `RequestId`.
+    """
 
     seq: int
     request: Q
@@ -104,20 +141,32 @@ class Outgoing[Q]:
 @final
 @dataclass(frozen=True, slots=True)
 class Response[R]:
-    """A reply, as the client sees it: `seq` is the request's."""
+    """A reply, as the client sees it: one element of a ReplyIn field.
+
+    The client's transport endpoint creates it. `seq` is the `Outgoing.seq` of
+    the request it answers, so the client can match them.
+    The server answers in the step that receives the request. Until that step,
+    the request is pending; there is no timeout.
+    """
 
     seq: int
     response: R
 
 
 # --- port specs ------------------------------------------------------------------------
+# A spec is the metadata in a field's `Annotated[...]`. It names the port's kind
+# and message type. The graph (larry.system.graph) matches it to a service, and
+# the runner picks a transport endpoint from it.
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class StreamIn[T: Message]:
+    """Reads a Stream. Field type `tuple[T, ...]`: the messages since the last step, oldest first."""
+
     type: type[T]
     depth: int = 8
+    """At most this many messages per step; older ones are dropped. Sizes the subscriber buffer."""
 
     def __post_init__(self) -> None:
         if not 1 <= self.depth <= MAX_DEPTH:
@@ -127,37 +176,55 @@ class StreamIn[T: Message]:
 @final
 @dataclass(frozen=True, slots=True)
 class StreamOut[T: Message]:
+    """Writes a Stream. Field type `tuple[T, ...]`: the messages of this step (empty: no write)."""
+
     type: type[T]
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class StateIn[T: Message]:
+    """Reads a State. Field type `Latest[T]`."""
+
     type: type[T]
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class StateOut[T: Message]:
+    """Writes a State. Field type `T | None`.
+
+    None means "no write in this step": the service keeps its last value, and
+    no reader's OnWrite fires. So a node can write only on change. This saves
+    work downstream and breaks zero-delay loops (docs/lockstep.md §5).
+    """
+
     type: type[T]
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class EventIn[E: IntEnum]:
+    """Reads an Event. Field type `frozenset[E]`: the ids raised since the last step."""
+
     type: type[E]
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class EventOut[E: IntEnum]:
+    """Raises an Event. Field type `frozenset[E]` (empty: no write)."""
+
     type: type[E]
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class RequestIn[Q: Message, R: Message]:
-    """Server side: the requests. Pair it with a ReplyOut on the same service."""
+    """Server side: the requests. Field type `tuple[Incoming[Q], ...]`.
+
+    Pair it with a ReplyOut on the same service (the graph checks this).
+    """
 
     request: type[Q]
     reply: type[R]
@@ -166,7 +233,7 @@ class RequestIn[Q: Message, R: Message]:
 @final
 @dataclass(frozen=True, slots=True)
 class ReplyOut[R: Message]:
-    """Server side: the replies."""
+    """Server side: the replies. Field type `tuple[Reply[R], ...]`: one per Incoming of this step."""
 
     type: type[R]
 
@@ -174,7 +241,10 @@ class ReplyOut[R: Message]:
 @final
 @dataclass(frozen=True, slots=True)
 class RequestOut[Q: Message, R: Message]:
-    """Client side: the requests. Pair it with a ReplyIn on the same service."""
+    """Client side: the requests. Field type `tuple[Outgoing[Q], ...]`.
+
+    Pair it with a ReplyIn on the same service (the graph checks this).
+    """
 
     request: type[Q]
     reply: type[R]
@@ -183,7 +253,7 @@ class RequestOut[Q: Message, R: Message]:
 @final
 @dataclass(frozen=True, slots=True)
 class ReplyIn[R: Message]:
-    """Client side: the replies to this client's requests."""
+    """Client side: the replies to this client's requests. Field type `tuple[Response[R], ...]`, sorted by seq."""
 
     type: type[R]
 
@@ -191,9 +261,20 @@ class ReplyIn[R: Message]:
 @final
 @dataclass(frozen=True, slots=True)
 class WakeAt:
-    """Not a port: the output field holds the time the node wants to be woken (or None)."""
+    """Marks the Outputs field that holds the node's wake-up request. Not a port.
+
+    Field type `Time | None`. A time w asks for one step at w, with cause `Woke`
+    (larry.core.triggers). None asks for nothing. Each step replaces the previous
+    request, so None also cancels it. w must be after the step time (the runner checks this).
+    No data moves and no service is wired. The runner reads the field after
+    `step` and reports it in its `Commit`. The owner of time (the sim conductor
+    or the real-time loop) gives it to `Schedule.wake_at`.
+    It is declared here because it is an Outputs field, read off the Outputs
+    dataclass like the ports.
+    """
 
 
+# The spec unions: what `input_ports` and `output_ports` return.
 type InSpec = StreamIn[Any] | StateIn[Any] | EventIn[Any] | RequestIn[Any, Any] | ReplyIn[Any]
 type OutSpec = StreamOut[Any] | StateOut[Any] | EventOut[Any] | ReplyOut[Any] | RequestOut[Any, Any]
 
@@ -225,11 +306,13 @@ class Declared:
     """The ports of one Inputs or Outputs dataclass."""
 
     ports: dict[str, InSpec | OutSpec]
+    """Field name (= port name) -> spec. WakeAt is not in it."""
     wake_at: str | None
     """The name of the WakeAt field, if any (outputs only)."""
 
 
 def _declared(cls: type[object], kinds: tuple[type[object], ...]) -> Declared:
+    """Read the port spec of every field of `cls`; raise TypeError on a malformed field."""
     if not dataclasses.is_dataclass(cls):
         raise TypeError(f"{cls.__name__} must be a dataclass")
     hints = get_type_hints(cls, include_extras=True)
@@ -255,6 +338,7 @@ def _declared(cls: type[object], kinds: tuple[type[object], ...]) -> Declared:
 
 
 def _check_shape(where: str, base: object, spec: object) -> None:
+    """Raise TypeError if the field type `base` does not fit `spec` (see `_SHAPE`)."""
     want = _SHAPE[type(spec)]
     origin = get_origin(base)
     if want == "optional":
@@ -266,12 +350,19 @@ def _check_shape(where: str, base: object, spec: object) -> None:
 
 
 def input_ports(cls: type[object]) -> dict[str, InSpec]:
-    """Field name -> input spec, from a node's Inputs dataclass."""
+    """Field name -> input spec, from a node's Inputs dataclass.
+
+    Called when a node class is defined (larry.core.node), by the graph
+    (larry.system.graph) and by the runner. Raises TypeError if a field is malformed.
+    """
     return {name: spec for name, spec in _declared(cls, _IN_SPECS).ports.items() if isinstance(spec, _IN_SPECS)}
 
 
 def output_ports(cls: type[object]) -> dict[str, OutSpec]:
-    """Field name -> output spec, from a node's Outputs dataclass (WakeAt excluded)."""
+    """Field name -> output spec, from a node's Outputs dataclass (WakeAt excluded).
+
+    Raises TypeError if a field is malformed.
+    """
     return {name: spec for name, spec in _declared(cls, _OUT_SPECS).ports.items() if isinstance(spec, _OUT_SPECS[:-1])}
 
 

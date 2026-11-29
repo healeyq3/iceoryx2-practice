@@ -30,6 +30,7 @@ class RemoteError(RuntimeError):
 
 
 def _encode_cause(c: Cause) -> list[str]:
+    """A cause as a JSON list: ["tick", name], ["wrote", port], ..."""
     match c:
         case Start():
             return ["start"]
@@ -44,6 +45,7 @@ def _encode_cause(c: Cause) -> list[str]:
 
 
 def _decode_cause(c: list[str]) -> Cause:
+    """The inverse of `_encode_cause`."""
     match c:
         case ["start"]:
             return START
@@ -60,19 +62,23 @@ def _decode_cause(c: list[str]) -> Cause:
 
 
 def encode_activation(act: Activation) -> dict[str, Any]:
+    """An activation as JSON (causes sorted, so the line is the same in every process)."""
     return {"t": act.t, "causes": sorted(_encode_cause(c) for c in act.causes)}
 
 
 def decode_activation(d: dict[str, Any]) -> Activation:
+    """The inverse of `encode_activation`."""
     causes: list[list[str]] = d["causes"]
     return Activation(int(d["t"]), frozenset(_decode_cause(c) for c in causes))
 
 
 def encode_commit(c: Commit) -> dict[str, Any]:
+    """A commit report as JSON (sets sorted)."""
     return {"written": sorted(c.written), "replied_to": sorted(c.replied_to), "wake_at": c.wake_at}
 
 
 def decode_commit(d: dict[str, Any]) -> Commit:
+    """The inverse of `encode_commit`."""
     written: list[str] = d["written"]
     replied: list[str] = d["replied_to"]
     wake: int | None = d["wake_at"]
@@ -83,7 +89,11 @@ def decode_commit(d: dict[str, Any]) -> Commit:
 
 
 def serve(runner: NodeRunner, commands: IO[str], answers: IO[str]) -> None:
-    """Answer the conductor's commands until `stop` (or the pipe closes)."""
+    """The node-process side: answer the conductor's commands until `stop` (or the pipe closes).
+
+    Each command maps to one NodeRunner call. An exception is sent back as `{"error": traceback}`
+    and ends the loop; the conductor raises it as RemoteError.
+    """
 
     def answer(d: dict[str, Any]) -> None:
         _ = answers.write(json.dumps(d) + "\n")
@@ -116,7 +126,11 @@ def serve(runner: NodeRunner, commands: IO[str], answers: IO[str]) -> None:
 
 @final
 class RemoteRunner(AbstractNodeRunner):
-    """A node process started with `python -m larry.runtime.proc NAME ... --control R,W`."""
+    """The conductor side of one node process: it starts the process, then sends it commands.
+
+    The process is `python -m larry.runtime.proc NAME ... --control R,W`; it runs `serve`.
+    `begin_*` sends a command; `end_*` reads the answer and raises RemoteError if the node failed.
+    """
 
     __slots__ = ("name", "_proc", "_to", "_from")
 
@@ -136,10 +150,12 @@ class RemoteRunner(AbstractNodeRunner):
         self._from = os.fdopen(ans_r, "r")
 
     def _send(self, d: dict[str, Any]) -> None:
+        """Write one command line."""
         _ = self._to.write(json.dumps(d) + "\n")
         self._to.flush()
 
     def _receive(self) -> dict[str, Any]:
+        """Read one answer line; raise RemoteError on an error answer or a closed pipe."""
         line = self._from.readline()
         if not line:
             raise RemoteError(f"{self.name}: node process ended (exit code {self._proc.wait()})")
@@ -175,6 +191,7 @@ class RemoteRunner(AbstractNodeRunner):
 
     @override
     def close(self) -> None:
+        """Ask the process to stop, close the pipes, and wait for it (kill it after 5 s)."""
         try:
             self._send({"op": "stop"})
             _ = self._receive()

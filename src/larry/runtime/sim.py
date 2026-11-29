@@ -48,40 +48,54 @@ MAX_WAVES: Final = 64
 
 
 class ZeroDelayLoop(RuntimeError):
-    pass
+    """Nodes kept triggering each other at one t for more than MAX_WAVES waves (a design error in the graph)."""
 
 
 class AbstractNodeRunner(Module, abc.ABC):
-    """The conductor's handle on one node. `begin_*` may return before the work is
-    done (a remote runner); `end_*` waits for it. The conductor begins a phase on
-    every runner of the wave before it ends any, so remote nodes run in parallel."""
+    """The conductor's handle on one node: start it, step it, commit it, close it.
+
+    Each phase is split in two. `begin_*` may return before the work is done (a remote
+    runner only sends the command); `end_*` waits for it. The conductor begins a phase on
+    every runner of the wave before it ends any, so node processes run in parallel.
+
+    Implementations: LocalRunner (same process) and larry.runtime.remote.RemoteRunner (a node process).
+    """
 
     __slots__ = ()
 
     @abc.abstractmethod
-    def begin_start(self) -> None: ...
+    def begin_start(self) -> None:
+        """Begin `NodeRunner.start` (make the node's initial state)."""
 
     @abc.abstractmethod
-    def end_start(self) -> None: ...
+    def end_start(self) -> None:
+        """Wait until the start is done."""
 
     @abc.abstractmethod
-    def begin_step(self, act: Activation) -> None: ...
+    def begin_step(self, act: Activation) -> None:
+        """Begin `NodeRunner.step(act)`: read the inputs, step, hold the outputs."""
 
     @abc.abstractmethod
-    def end_step(self) -> None: ...
+    def end_step(self) -> None:
+        """Wait until the step is done."""
 
     @abc.abstractmethod
-    def begin_commit(self) -> None: ...
+    def begin_commit(self) -> None:
+        """Begin `NodeRunner.commit`: write the held outputs."""
 
     @abc.abstractmethod
-    def end_commit(self) -> Commit: ...
+    def end_commit(self) -> Commit:
+        """Wait until the commit is done; return its report (which ports were written, and so on)."""
 
     @abc.abstractmethod
-    def close(self) -> None: ...
+    def close(self) -> None:
+        """Release the node (for a remote runner: stop its process)."""
 
 
 @final
 class LocalRunner(AbstractNodeRunner):
+    """A NodeRunner in this process. Each `begin_*` does the work at once; `end_*` only returns the result."""
+
     __slots__ = ("_runner", "_commit")
 
     def __init__(self, runner: NodeRunner) -> None:
@@ -134,7 +148,15 @@ type OnWave = Callable[[Wave], None]
 
 @final
 class Conductor:
-    """Runs a graph in logical time on the given runners (one per instance)."""
+    """Runs a graph in logical time: it decides when each node steps, and at which t.
+
+    It keeps the trigger state (a Schedule) of every node, and drives one runner per
+    instance through instants and waves (the module docstring). It never sees data,
+    only each commit's report. The constructor starts every node (t0: the Start activation).
+
+    Who uses it: `local` (tests, `--local`), and `larry.runtime.launch` in sim mode with
+    one RemoteRunner per node process. Both give the same steps, line for line.
+    """
 
     __slots__ = ("graph", "runners", "schedules", "t", "_on_wave")
 
@@ -152,6 +174,7 @@ class Conductor:
             r.end_start()
 
     def next_time(self) -> Time | None:
+        """The earliest time any node is due (a timer, a deadline, a WakeAt); None if no node will ever step again."""
         return min((t for s in self.schedules.values() if (t := s.next_time()) is not None), default=None)
 
     def run_until(self, t_end: Time) -> None:
@@ -160,6 +183,15 @@ class Conductor:
             self.instant(t)
 
     def instant(self, t: Time) -> None:
+        """Run every wave at time t, until no node is due at t.
+
+        Example: the brake has OnWrite("distance"). At t, wave 1 steps the sim world (its
+        timer is due), which writes a distance sample stamped t. That write makes the
+        brake due at t, so the brake steps in wave 2, at the same t, and reads the sample.
+        "An earlier wave" means exactly this: a step at the same t whose writes caused this one.
+
+        Raises ZeroDelayLoop after MAX_WAVES waves.
+        """
         self.t = t
         stepped: list[str] = []
         for n in range(1, MAX_WAVES + 1):
@@ -176,6 +208,9 @@ class Conductor:
             for name in acts:
                 self.runners[name].begin_commit()
             commits = {name: self.runners[name].end_commit() for name in acts}
+            # Feed the reports back into the schedules: each write marks the readers' OnWrite
+            # and Deadline triggers at t, which makes them due in the next wave.
+            # A ReplyIn reader (only_requester) is marked only if it got a reply.
             for name, c in commits.items():
                 self.schedules[name].wake_at(c.wake_at)
                 for port in c.written:
@@ -185,6 +220,7 @@ class Conductor:
         raise ZeroDelayLoop(f"t={t}: still stepping after {MAX_WAVES} waves; last wave: {stepped}")
 
     def close(self) -> None:
+        """Close every runner (stops the node processes of a sim across processes)."""
         for r in self.runners.values():
             r.close()
 

@@ -20,19 +20,27 @@ from larry.core.triggers import Activation, OnWrite, Triggers
 @dataclass(frozen=True, slots=True)
 class Inputs:
     battery: Annotated[Latest[Battery], StateIn(Battery)]
+    """State of charge, 0 (empty) to 1 (full)."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Outputs:
     alarms: Annotated[frozenset[Alarm], EventOut(Alarm)] = frozenset()
+    """BATTERY_LOW, in one step only."""
 
 
 @register("health.battery_monitor")
 @final
 @dataclass(frozen=True, slots=True)
 class BatteryMonitor(AbstractNode[bool, Inputs, Outputs]):
+    """Raises BATTERY_LOW once (R-F-05). State: True after the alarm was raised.
+
+    A NaN charge also raises the alarm (the comparison with `low` fails).
+    """
+
     low: float = 0.2
+    """Threshold, as a fraction of full charge."""
     name: str = "battery_monitor"
 
     @override

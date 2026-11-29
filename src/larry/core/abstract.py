@@ -16,8 +16,11 @@ from typing import Any, override
 
 
 class CheckInitMeta(abc.ABCMeta):
+    """The metaclass of `Module`: runs every `__check_init__` in the MRO after `__init__`."""
+
     @override
     def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+        """Create the instance, then call each class's own `__check_init__` on it."""
         instance = super().__call__(*args, **kwargs)
         for klass in type(instance).__mro__:
             if "__check_init__" in klass.__dict__:

@@ -17,8 +17,11 @@ from larry.mavlink.translate import CommandAck, LarryStatus, LocalPosition, comm
 from larry.messages import Header, MavlinkFrame, OperatorCommand, OperatorCommandKind
 
 NAMES = {k.name.lower(): k for k in OperatorCommandKind}
+"""Script word -> command kind: `start_up`, `task`, ..."""
 RESULTS = {v: k.removeprefix("MAV_RESULT_") for k, v in vars(dialect).items() if k.startswith("MAV_RESULT_") and isinstance(v, int)}
+"""MAV_RESULT value -> readable name, for events."""
 PHASES = {v: k.removeprefix("LARRY_PHASE_") for k, v in vars(dialect).items() if k.startswith("LARRY_PHASE_") and isinstance(v, int)}
+"""LARRY_PHASE value -> readable name, for events."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,9 +30,11 @@ class Order:
 
     kind: OperatorCommandKind
     target: tuple[float, float] = (0.0, 0.0)
+    """Task location (m, local frame); TASK only."""
 
 
 def parse_order(text: str) -> Order:
+    """`"task 10 5"` -> Order(TASK, (10, 5)); `"start_up"` -> Order(START_UP). Raises ValueError on a bad order."""
     words = text.split()
     if not words or words[0] not in NAMES:
         raise ValueError(f"unknown command {text!r}; known: {sorted(NAMES)}")
@@ -44,7 +49,11 @@ def parse_order(text: str) -> Order:
 
 
 def parse_script(script: str) -> tuple[tuple[float, Order], ...]:
-    """`"1.0 start_up; 2.5 task 10 5"` -> ((1.0, START_UP), (2.5, TASK (10, 5)))."""
+    """`"1.0 start_up; 2.5 task 10 5"` -> ((1.0, START_UP), (2.5, TASK (10, 5))).
+
+    Times are seconds after the start, and the result is sorted by them.
+    Empty items are skipped. Raises ValueError on a bad item.
+    """
     out: list[tuple[float, Order]] = []
     for item in filter(None, (s.strip() for s in script.split(";"))):
         at, _, rest = item.partition(" ")
@@ -54,24 +63,37 @@ def parse_script(script: str) -> tuple[tuple[float, Order], ...]:
 
 @dataclass(frozen=True, slots=True)
 class OperatorState:
+    """The fake operator's link state, carried from one step to the next."""
+
     seq: int = 0
+    """The next MAVLink sequence number."""
     outbox: Outbox = field(default_factory=Outbox)
+    """Commands sent and not yet finally acknowledged."""
     sent: tuple[tuple[int, str], ...] = ()  # (command ID, name), for readable acks
 
 
 def step(
     state: OperatorState, frames: tuple[MavlinkFrame, ...], orders: list[Order], t: Time, *, retry_s: float, beat: bool
 ) -> tuple[OperatorState, tuple[MavlinkFrame, ...], list[str]]:
-    """`beat`: send a HEARTBEAT now."""
+    """One step of the operator's link at t.
+
+    Reads acks and telemetry from `frames`, submits `orders`, and sends what
+    the outbox has due (new commands and retries), plus a HEARTBEAT if `beat`.
+
+    Returns:
+        The new state, the frames to send, and readable event lines.
+    """
     outbox, sent = state.outbox, state.sent
     events: list[str] = []
     for m in unpack(frames):
         if isinstance(m, CommandAck):
             cid = command_id(m)
+            # Report only acks of pending commands: re-acks of finished ones are noise.
             if any(p.command_id == cid for p in outbox.pending):
                 name = dict(sent).get(cid, "?")
                 later = m.result == dialect.MAV_RESULT_TEMPORARILY_REJECTED
                 events.append(f"ack #{cid} {name}: {RESULTS.get(m.result, m.result)}{' (will retry)' if later else ''}")
+            # TEMPORARILY_REJECTED means "valid later": keep retrying.
             if m.result != dialect.MAV_RESULT_TEMPORARILY_REJECTED:
                 outbox = outbox.acked(cid)
         elif isinstance(m, LarryStatus):
@@ -83,7 +105,7 @@ def step(
             events.append(f"state: x={m.x:.2f} y={m.y:.2f} vx={m.vx:.2f} vy={m.vy:.2f}")
 
     for order in orders:
-        cmd = OperatorCommand(Header(t), 0, order.kind, order.target)
+        cmd = OperatorCommand(Header(t), 0, order.kind, order.target)  # ID 0: the outbox assigns the real one
         outbox, cid = outbox.submit(*operator_params(cmd), t)
         sent = (*sent, (cid, order.kind.name))[-64:]
         events.append(f"send #{cid} {order.kind.name}")

@@ -33,24 +33,33 @@ INBOX_SIZE = 64
 
 @dataclass(frozen=True, slots=True)
 class Pending:
+    """One command in the Outbox, not yet acknowledged."""
+
     command_id: int
     command: int  # MAV_CMD
     params: Params
     due: Time
+    """When to send it next: the submit time, then the last send + retry."""
     sent: int = 0  # transmissions so far
 
 
 @dataclass(frozen=True, slots=True)
 class Outbox:
+    """The sender side: commands waiting for their ack (see the module docstring)."""
+
     pending: tuple[Pending, ...] = ()
+    """In order of submission."""
     next_id: int = 1
+    """The ID of the next submitted command, in 1 .. ID_LIMIT - 1 (it wraps)."""
 
     def submit(self, command: int, params: Params, t: Time) -> tuple["Outbox", int]:
+        """Queue a command (MAV_CMD `command`) to send at t. Returns the new outbox and the command's ID."""
         cid = self.next_id
         nxt = cid % (ID_LIMIT - 1) + 1  # 1 .. ID_LIMIT-1; 0 means "none"
         return Outbox((*self.pending, Pending(cid, command, params, t)), nxt), cid
 
     def due(self, t: Time, retry: Duration, target: Endpoint) -> tuple["Outbox", list[CommandLong]]:
+        """The COMMAND_LONGs to send to `target` at t; each sent command is due again at t + retry."""
         out: list[CommandLong] = []
         pending: list[Pending] = []
         for p in self.pending:
@@ -61,15 +70,19 @@ class Outbox:
         return replace(self, pending=tuple(pending)), out
 
     def acked(self, command_id: int) -> "Outbox":
+        """Drop the command with this ID (any ack ends its retries). An unknown ID changes nothing."""
         return replace(self, pending=tuple(p for p in self.pending if p.command_id != command_id))
 
 
 @dataclass(frozen=True, slots=True)
 class Inbox:
+    """The receiver side: delivers each command ID once (see the module docstring)."""
+
     seen: tuple[int, ...] = ()
+    """The last INBOX_SIZE IDs received, newest last."""
 
     def receive(self, command_id: int) -> tuple["Inbox", bool]:
-        """(inbox', is_new)."""
+        """(inbox', is_new). An ID that dropped out of `seen` counts as new again."""
         if command_id in self.seen:
             return self, False
         return Inbox((*self.seen, command_id)[-INBOX_SIZE:]), True
@@ -86,7 +99,10 @@ class Awaiting:
 
 @dataclass(frozen=True, slots=True)
 class Replies:
+    """The receiver side whose ack carries another node's verdict (see the module docstring)."""
+
     awaiting: tuple[Awaiting, ...] = ()
+    """Delivered commands whose verdict has not come back. At most INBOX_SIZE; the oldest drop."""
     answered: tuple[tuple[int, int], ...] = ()  # (command ID, MAV_RESULT), newest last
 
     def receive(self, m: CommandLong) -> tuple["Replies", bool, CommandAck | None]:

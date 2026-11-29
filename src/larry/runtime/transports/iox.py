@@ -47,18 +47,25 @@ from larry.runtime.transport import (
 )
 
 CLIENT_NAME_LEN: Final = 64
+"""Bytes for the client name in a request envelope (the name, NUL-padded); node names must be shorter."""
 WRITTEN: Final = iox2.EventId.new(0)
 """The event id of a data service's "written" notification."""
 _KEY: Final = ctypes.c_uint64(0)
 """The one blackboard key of a State service."""
 
 type Kind = Literal["Stream", "State", "Request", "Reply"]
+"""Which envelope layout: the header fields differ per kind (see `envelope`)."""
 
 _ENVELOPES: dict[tuple[Kind, type[Message]], type[ctypes.Structure]] = {}
+"""Made once per (kind, message type), so every endpoint of a service uses the same ctypes class."""
 
 
 def envelope(kind: Kind, body: type[Message]) -> type[ctypes.Structure]:
-    """The payload type of a service: the message plus what the transport needs."""
+    """The payload type of a service: a header the transport needs, then the message as `body`.
+
+    Stream: t. State: t, seq (the write count; 0 = never written). Request: t, seq, client name.
+    Reply: t, seq (the request's). `type_name` is what iceoryx2 compares when a service is opened.
+    """
     key = (kind, body)
     if key not in _ENVELOPES:
         head: list[tuple[str, Any]] = {
@@ -79,10 +86,12 @@ def _body[T: Message](env: ctypes.Structure, type_: type[T]) -> T:
 
 
 def _name(prefix: str, service: str, *rest: str) -> iox2.ServiceName:
+    """The iceoryx2 service name `prefix/service/rest...` (the prefix keeps two launches apart)."""
     return iox2.ServiceName.new("/".join((prefix, service, *rest)))
 
 
 def _node(name: str, service_type: iox2.ServiceType) -> iox2.Node:
+    """An iceoryx2 node that leaves signals to us."""
     return (
         iox2.NodeBuilder.new()
         .name(iox2.NodeName.new(name))
@@ -96,7 +105,13 @@ def _node(name: str, service_type: iox2.ServiceType) -> iox2.Node:
 
 @final
 class IoxServices:
-    """Creates and holds every service of `graph`. Create it before any runner opens a service."""
+    """Creates and holds every service of `graph`. Create it before any runner opens a service.
+
+    The launcher (larry.runtime.launch) makes one at start and keeps it until every node
+    process has ended: the services live as long as this object. Each service is sized from
+    the graph: the number of readers, the largest Stream depth, the clients of a request service.
+    Every data service also gets an event service of the same name, which wakes its readers.
+    """
 
     __slots__ = ("node", "_held")
 
@@ -119,11 +134,13 @@ class IoxServices:
             self._create(prefix, name, service, nodes, readers.get(name, 0) + 1, depth.get(name, 1), clients.get(name, []))
 
     def _event(self, name: iox2.ServiceName, nodes: int) -> None:
+        """Create an event service (the wakeup of a data service, or an Event port's own service)."""
         self._held.append(
             self.node.service_builder(name).event().max_nodes(nodes).max_notifiers(nodes).max_listeners(nodes).create()
         )
 
     def _create(self, prefix: str, name: str, service: Service, nodes: int, readers: int, depth: int, clients: list[str]) -> None:
+        """Create one graph service and its event services. A request service gets one reply event per client."""
         sn = _name(prefix, name)
         b = self.node.service_builder(sn)
         match service:
@@ -178,9 +195,11 @@ class _Inbox:
         self._pending: set[int] = set()
 
     def pull(self) -> None:
+        """Move the ids waiting in the listener into the inbox (non-blocking)."""
         self._pending |= {e.id.as_value for e in self.listener.try_wait()}
 
     def take(self) -> frozenset[int]:
+        """The ids pulled so far plus any waiting now; empties the inbox."""
         self.pull()
         out = frozenset(self._pending)
         self._pending.clear()
@@ -189,6 +208,8 @@ class _Inbox:
 
 @final
 class _StreamReader[T: Message](AbstractStreamReader[T]):
+    """A subscriber; each sample's message is copied out at once."""
+
     __slots__ = ("_sub", "_env", "_type")
 
     def __init__(self, sub: iox2.Subscriber, env: type[ctypes.Structure], type_: type[T]) -> None:
@@ -204,6 +225,8 @@ class _StreamReader[T: Message](AbstractStreamReader[T]):
 
 @final
 class _StreamWriter[T: Message](AbstractStreamWriter[T]):
+    """A publisher plus the notifier of the service's event service."""
+
     __slots__ = ("_pub", "_env", "_notify")
 
     def __init__(self, pub: iox2.Publisher, env: type[ctypes.Structure], notify: Callable[[], None]) -> None:
@@ -217,6 +240,8 @@ class _StreamWriter[T: Message](AbstractStreamWriter[T]):
 
 @final
 class _StateReader[T: Message](AbstractStateReader[T]):
+    """A blackboard reader of the State's one key; seq 0 means never written."""
+
     __slots__ = ("_entry", "_env", "_type")
 
     def __init__(self, entry: iox2.EntryHandle, env: type[ctypes.Structure], type_: type[T]) -> None:
@@ -233,6 +258,8 @@ class _StateReader[T: Message](AbstractStateReader[T]):
 
 @final
 class _StateWriter[T: Message](AbstractStateWriter[T]):
+    """A blackboard writer; it counts its writes (one writer per State, so the count is global)."""
+
     __slots__ = ("_entry", "_env", "_notify", "_seq")
 
     def __init__(self, entry: iox2.EntryHandleMut, env: type[ctypes.Structure], notify: Callable[[], None]) -> None:
@@ -248,6 +275,8 @@ class _StateWriter[T: Message](AbstractStateWriter[T]):
 
 @final
 class _EventReader(AbstractEventReader):
+    """Reads the ids from the inbox it shares with the waiter."""
+
     __slots__ = ("_inbox",)
 
     def __init__(self, inbox: _Inbox) -> None:
@@ -260,6 +289,8 @@ class _EventReader(AbstractEventReader):
 
 @final
 class _EventWriter(AbstractEventWriter):
+    """A notifier; each id is one notification with that event id."""
+
     __slots__ = ("_notifier",)
 
     def __init__(self, notifier: iox2.Notifier) -> None:
@@ -273,6 +304,8 @@ class _EventWriter(AbstractEventWriter):
 
 @final
 class _Server[Q: Message, R: Message](AbstractServer[Q, R]):
+    """An iceoryx2 server. It keeps each taken request's handle until the reply, then notifies that client."""
+
     __slots__ = ("_server", "_req", "_rep", "_q", "_notify_client", "_active")
 
     def __init__(
@@ -306,6 +339,8 @@ class _Server[Q: Message, R: Message](AbstractServer[Q, R]):
 
 @final
 class _Client[Q: Message, R: Message](AbstractClient[Q, R]):
+    """An iceoryx2 client. It keeps a pending-response handle per request until the reply arrives."""
+
     __slots__ = ("_client", "_req", "_rep", "_r", "_name", "_notify", "_pending")
 
     def __init__(
@@ -346,7 +381,11 @@ class _Client[Q: Message, R: Message](AbstractClient[Q, R]):
 
 @final
 class IoxTransport(AbstractTransport):
-    """One node's iceoryx2 connection. Opens services that IoxServices created."""
+    """One node's iceoryx2 connection: an iceoryx2 node that opens the services IoxServices created.
+
+    Made once per node process (larry.runtime.proc). The runner makes the endpoints;
+    in real time, `waiter` makes the loop's WaitSet over the same services.
+    """
 
     __slots__ = ("node", "_name", "_prefix", "_type", "_inboxes", "_events")
 
@@ -359,12 +398,14 @@ class IoxTransport(AbstractTransport):
         self._events: dict[str, iox2.PortFactoryEvent] = {}
 
     def _event(self, *parts: str) -> iox2.PortFactoryEvent:
+        """Open an event service once (cached: a service's notifier and listener share it)."""
         key = "/".join(parts)
         if key not in self._events:
             self._events[key] = self.node.service_builder(_name(self._prefix, *parts)).event().open()
         return self._events[key]
 
     def _notifier(self, *parts: str) -> Callable[[], None]:
+        """A function that sends the "written" notification on an event service."""
         notifier = self._event(*parts).notifier_builder().default_event_id(WRITTEN).create()
 
         def notify() -> None:
@@ -373,6 +414,7 @@ class IoxTransport(AbstractTransport):
         return notify
 
     def _open(self, service: str) -> iox2.ServiceBuilder:
+        """A builder for one of this launch's services (a builder is used once)."""
         return self.node.service_builder(_name(self._prefix, service))
 
     @override
@@ -428,7 +470,13 @@ class IoxTransport(AbstractTransport):
         return _Client(client, req, rep, reply, self._name.encode(), self._notifier(service))
 
     def waiter(self, watched: Iterable[tuple[str, Literal["data", "event", "reply"]]], shutdown_fd: int) -> "IoxWaiter":
-        """A waiter over the wakeups of `watched` inputs: (service, how it is notified)."""
+        """The real-time loop's WaitSet: it wakes on the `watched` services and on `shutdown_fd`.
+
+        `watched` comes from larry.runtime.proc.watched: (service, how it is notified).
+        "data": the service's event service. "reply": this client's own reply event.
+        "event": the Event port's listener, shared with its reader (so ids are not lost).
+        Call it after the runner exists: an "event" input needs the inbox the runner made.
+        """
         drains: dict[str, Callable[[], None]] = {}
         listeners: dict[str, iox2.Listener] = {}
         for service, how in watched:
@@ -445,6 +493,7 @@ class IoxTransport(AbstractTransport):
 
 
 def _drainer(listener: iox2.Listener) -> Callable[[], None]:
+    """Discard a wakeup listener's pending notifications (the data is read from the data service)."""
     def drain() -> None:
         _ = listener.try_wait()
 
@@ -453,6 +502,8 @@ def _drainer(listener: iox2.Listener) -> Callable[[], None]:
 
 @final
 class IoxWaiter(AbstractWaiter):
+    """An iceoryx2 WaitSet over listeners and the shutdown fd. Only `run_realtime` calls `wait`."""
+
     __slots__ = ("_ws", "_guards", "_drains", "_stop", "_stop_fd")
 
     def __init__(
@@ -470,6 +521,7 @@ class IoxWaiter(AbstractWaiter):
 
     @override
     def wait(self, timeout: Duration | None) -> frozenset[str]:
+        """Block until a listener fires, the timeout passes (None: no timeout), or shutdown; return the notified services."""
         if timeout is None:
             fired, _ = self._ws.wait_and_process()
         else:

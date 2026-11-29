@@ -23,24 +23,30 @@ from fakes.noise import rng
 
 LINK_NOISE: Final = 7  # noise stream id (fakes.noise)
 DEPTH: Final = 64
+"""Frames `tx` buffers between two steps (the largest StreamIn depth)."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Inputs:
     tx: Annotated[tuple[MavlinkFrame, ...], StreamIn(MavlinkFrame, depth=DEPTH)]
+    """Frames the sender puts on the link."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Outputs:
     rx: Annotated[tuple[MavlinkFrame, ...], StreamOut(MavlinkFrame)] = ()
+    """Frames that arrive now, in order of arrival."""
     wake: Annotated[Time | None, WakeAt()] = None
+    """The next arrival. None: nothing in flight."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class InFlight:
+    """A frame on the link, not yet delivered."""
+
     arrives: Time
     n: int  # order of sending: ties keep it
     frame: MavlinkFrame
@@ -50,10 +56,16 @@ class InFlight:
 @final
 @dataclass(frozen=True, slots=True)
 class Link(AbstractNode[tuple[tuple[InFlight, ...], int], Inputs, Outputs]):
-    """State: the frames in flight, sorted by arrival; and the count of frames sent."""
+    """One direction of a link (sim only); see the module docstring.
+
+    State: the frames in flight, sorted by arrival; and the count of frames sent.
+    Triggers: OnWrite tx (a frame to send), and WakeAt (the next arrival).
+    """
 
     latency_s: float = 0.005
+    """Fixed delay of every frame (s)."""
     jitter_s: float = 0.0
+    """Extra delay, uniform in [0, jitter_s) (s)."""
     loss: float = 0.0  # probability that a frame is lost
     seed: int = 0
     name: str = "link"
@@ -74,6 +86,7 @@ class Link(AbstractNode[tuple[tuple[InFlight, ...], int], Inputs, Outputs]):
     def step(self, state: tuple[tuple[InFlight, ...], int], inputs: Inputs, act: Activation, /) -> tuple[tuple[tuple[InFlight, ...], int], Outputs]:
         flying, sent = list(state[0]), state[1]
         for frame in inputs.tx:
+            # One generator per frame: the draws depend on (t, frame count) only, so a run replays exactly.
             r = rng(self.seed, LINK_NOISE, act.t, sent)
             lost = r.random() < self.loss
             delay = seconds(self.latency_s + self.jitter_s * r.random())

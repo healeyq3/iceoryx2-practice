@@ -40,6 +40,7 @@ BUILD = Path("build")
 
 
 def write_artifact(cfg: Resolved, directory: Path = BUILD) -> Path:
+    """Write the resolved config as JSON (named by its hash); every node process loads this file."""
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"launch-{cfg.hash}.json"
     _ = path.write_text(json.dumps(cfg.artifact(), indent=2, sort_keys=True) + "\n")
@@ -59,6 +60,11 @@ def node_argv(name: str, artifact: Path, prefix: str, imports: list[str], trace_
 
 
 def run_sim(cfg: Resolved, argv: dict[str, list[str]], prefix: str, until_ns: int) -> None:
+    """Sim across processes: create the services, start one node process per instance, conduct until `until_ns`.
+
+    `argv`: instance name -> its larry.runtime.proc arguments (`node_argv`). The node processes
+    are always closed, even if a node fails.
+    """
     services = IoxServices(cfg.graph, prefix)
     runners: dict[str, AbstractNodeRunner] = {}
     try:
@@ -74,6 +80,12 @@ def run_sim(cfg: Resolved, argv: dict[str, list[str]], prefix: str, until_ns: in
 
 
 def run_real(cfg: Resolved, argv: dict[str, list[str]], prefix: str, duration_s: float | None) -> None:
+    """Real time: create the services, start one node process per instance, and wait.
+
+    The launcher owns no time here: each node runs its own loop. It waits until Ctrl+C,
+    SIGTERM, `duration_s`, or a node process exits; then it sends SIGTERM to every node
+    (kill after 5 s).
+    """
     services = IoxServices(cfg.graph, prefix)
     procs = [subprocess.Popen([sys.executable, "-m", "larry.runtime.proc", *argv[i.name]]) for i in cfg.graph.instances]
     stop = [False]
@@ -84,6 +96,7 @@ def run_real(cfg: Resolved, argv: dict[str, list[str]], prefix: str, duration_s:
     _ = signal.signal(signal.SIGINT, on_signal)
     _ = signal.signal(signal.SIGTERM, on_signal)
     t_end = None if duration_s is None else time.monotonic() + duration_s
+    # Poll: the launcher only watches for the end of the run; it does not touch the nodes' timing.
     while not stop[0] and (t_end is None or time.monotonic() < t_end) and all(p.poll() is None for p in procs):
         time.sleep(0.05)
     for p in procs:
@@ -122,6 +135,7 @@ def local_recorder(cfg: Resolved, directory: Path) -> OnStep:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """`larry real` and `larry sim`: load the config, then run it in the chosen mode (the module docstring)."""
     parser = argparse.ArgumentParser(prog="larry", description="Launch Larry: services, then one process per node.")
     parser.add_argument("mode", choices=["real", "sim"])
     parser.add_argument("config", type=Path)

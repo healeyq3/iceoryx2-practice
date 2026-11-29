@@ -18,9 +18,15 @@ from larry.core.node import AbstractNode
 type NodeClass = type[AbstractNode[Any, Any, Any]]
 
 _KINDS: dict[str, NodeClass] = {}
+"""Kind key -> node class. Filled by `register` at import time."""
 
 
 def register[C: NodeClass](kind: str) -> Callable[[C], C]:
+    """Class decorator: make the node class available to configs under the key `kind`.
+
+    Use it on every node class (see the module docstring). Raises TypeError if
+    the class is not a node, and ValueError if another class has this key.
+    """
     def add(cls: C) -> C:
         if not issubclass(cls, AbstractNode):  # pyright: ignore[reportUnnecessaryIsInstance]  # runtime guard
             raise TypeError(f"{cls.__name__} must subclass AbstractNode")

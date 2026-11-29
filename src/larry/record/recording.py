@@ -51,18 +51,21 @@ from larry.runtime.remote import decode_activation, encode_activation
 from larry.core.triggers import Activation
 
 type Json = Any
+"""A value that `json.dumps` accepts (or `json.loads` returns)."""
 
 
 def _msg(m: Message) -> str:
+    """A message as the hex of its bytes."""
     return bytes(m).hex()
 
 
 def _unmsg[T: Message](type_: type[T], s: object) -> T:
+    """The inverse of `_msg`, for message type `type_`."""
     return type_.from_buffer_copy(bytes.fromhex(str(s)))
 
 
 def encode_value(spec: InSpec | OutSpec, value: object) -> Json:
-    """One port's value -> JSON, by the port's spec."""
+    """One port's value -> JSON, by the port's spec (encodings: see the module docstring)."""
     match spec:
         case StreamIn() | StreamOut():
             return [_msg(m) for m in cast(tuple[Message, ...], value)]
@@ -106,14 +109,21 @@ def decode_value(spec: InSpec | OutSpec, j: Json) -> object:
 
 
 def encode_inputs(instance: Instance, inputs: object) -> dict[str, Json]:
+    """A node's Inputs object -> {port: JSON}. The recorder calls it for each step."""
     return {port: encode_value(spec, getattr(inputs, port)) for port, spec in instance.inputs.items()}
 
 
 def decode_inputs(instance: Instance, j: Mapping[str, Json]) -> object:
+    """{port: JSON} -> the node's Inputs object, as the step saw it. Replay calls it for each step."""
     return instance.node.inputs(**{port: decode_value(spec, j[port]) for port, spec in instance.inputs.items()})
 
 
 def encode_outputs(instance: Instance, outputs: object) -> dict[str, Json]:
+    """A node's Outputs object -> {field: JSON}, including the WakeAt field (a plain int or None).
+
+    The recorder calls it for each step; replay calls it on the replayed
+    outputs and compares the two dicts.
+    """
     out = {port: encode_value(spec, getattr(outputs, port)) for port, spec in instance.outputs.items()}
     if (wake := wake_at_field(instance.node.outputs)) is not None:
         out[wake] = getattr(outputs, wake)
@@ -122,7 +132,13 @@ def encode_outputs(instance: Instance, outputs: object) -> dict[str, Json]:
 
 @final
 class Recorder:
-    """An OnStep hook (larry.runtime.runner) that appends each step to `path`."""
+    """An OnStep hook (larry.runtime.runner) that appends each step to `path`.
+
+    The node process (larry.runtime.proc) creates one for `--record`; the
+    in-process sim (larry.runtime.launch, `--local`) creates one per node.
+    It writes the header line at once and flushes after every line, so a
+    recording survives a crash up to the last step.
+    """
 
     __slots__ = ("_instance", "_file")
 
@@ -132,10 +148,12 @@ class Recorder:
         self._line({"node": instance.name, "config": cfg.data, "config_hash": cfg.hash, "schema_hashes": cfg.schema_hashes()})
 
     def _line(self, d: Mapping[str, Json]) -> None:
+        """Append one JSON line and flush."""
         _ = self._file.write(json.dumps(d, separators=(",", ":"), allow_nan=False) + "\n")
         self._file.flush()
 
     def __call__(self, r: StepRecord) -> None:
+        """Record one step. The runner calls it after each `step`, before the commit."""
         self._line({
             "act": encode_activation(r.act),
             "inputs": encode_inputs(self._instance, r.inputs),
@@ -145,7 +163,12 @@ class Recorder:
 
 @final
 class Recording:
-    """A recording file, read back."""
+    """A recording file, read back: the header fields, then every step.
+
+    Replay (larry.record.replay) reads one per `.rec` file. Each step is
+    (activation, inputs JSON, outputs JSON); the JSON is decoded only when
+    replay needs it, because decoding needs the node's port specs.
+    """
 
     __slots__ = ("node", "config", "config_hash", "schema_hashes", "steps")
 

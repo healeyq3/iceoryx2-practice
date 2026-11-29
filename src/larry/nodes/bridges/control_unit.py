@@ -52,31 +52,43 @@ from larry.core.registry import register
 from larry.core.triggers import Activation, Deadline, Every, OnWrite, Triggers
 
 
-
 @final
 @dataclass(frozen=True, slots=True)
 class Inputs:
     guidance: Annotated[tuple[Guidance, ...], StreamIn(Guidance)]
+    """Velocity setpoints from the trajectory. Only the latest is sent."""
     brake: Annotated[tuple[BrakeCommand, ...], StreamIn(BrakeCommand)]
+    """From the emergency brake. Each engaged command becomes one reliable COMMAND_LONG."""
     maneuver: Annotated[Latest[ManeuverRequest], StateIn(ManeuverRequest)]
+    """From the mission: the maneuver the CU must execute (the authority handover)."""
     downlink: Annotated[tuple[MavlinkFrame, ...], StreamIn(MavlinkFrame, depth=LINK_DEPTH)]
+    """Frames from the control unit."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Outputs:
     uplink: Annotated[tuple[MavlinkFrame, ...], StreamOut(MavlinkFrame)] = ()
+    """Frames to the control unit."""
     vehicle_state: Annotated[VehicleState | None, StateOut(VehicleState)] = None
+    """The latest LOCAL_POSITION_NED of this step (local frame). None: none received."""
     cu_status: Annotated[ControlUnitStatus | None, StateOut(ControlUnitStatus)] = None
+    """Written only when (maneuver, done) changes."""
     cu_link: Annotated[LinkStatus | None, StateOut(LinkStatus)] = None
+    """Written only when the link goes up or down."""
     wake: Annotated[Time | None, WakeAt()] = None
+    """The next retry of an unacknowledged command. None: nothing pending."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class BridgeState:
+    """What the CU bridge carries from one step to the next."""
+
     seq: int = 0
+    """The next MAVLink sequence number (0..255)."""
     outbox: Outbox = field(default_factory=Outbox)
+    """Brake and maneuver commands waiting for their ack."""
     maneuver: Maneuver | None = None  # the last maneuver put in the outbox
     status: tuple[Maneuver, bool] | None = None  # the last cu_status written
     connected: bool | None = None  # None: not heard yet
@@ -86,6 +98,13 @@ class BridgeState:
 @final
 @dataclass(frozen=True, slots=True)
 class ControlUnitBridge(AbstractNode[BridgeState, Inputs, Outputs]):
+    """The MU end of the control-unit link (R-F-02, R-F-03, R-F-04, R-I-01..03).
+
+    The module docstring maps each trigger to what it does. One step: read the
+    downlink, queue new commands, send guidance + due commands + heartbeat,
+    and write the State outputs that changed.
+    """
+
     heartbeat_s: float = 1.0
     retry_s: float = 0.3
     link_timeout_s: float = 3.0
@@ -112,6 +131,7 @@ class ControlUnitBridge(AbstractNode[BridgeState, Inputs, Outputs]):
         outbox, connected = state.outbox, state.connected
         vehicle: VehicleState | None = None
         status: ControlUnitStatus | None = None
+        # 1. Downlink: the latest state and status win; an ack ends its command's retries.
         for m in unpack(inputs.downlink):
             if isinstance(m, Heartbeat):
                 connected = True
@@ -124,6 +144,7 @@ class ControlUnitBridge(AbstractNode[BridgeState, Inputs, Outputs]):
         if act.missed("downlink") and connected:
             connected = False
 
+        # 2. New commands go into the outbox; `due` below sends them at once.
         for b in inputs.brake:
             if b.engaged:
                 outbox, _ = outbox.submit(*brake_params(b), t)
@@ -133,6 +154,7 @@ class ControlUnitBridge(AbstractNode[BridgeState, Inputs, Outputs]):
             outbox, _ = outbox.submit(*maneuver_params(request), t)
             maneuver = Maneuver(request.maneuver)
 
+        # 3. Uplink: the latest setpoint only (older ones are obsolete), then commands, then a heartbeat.
         send: list[MavMessage] = [guidance_to_mavlink(g, CONTROL_UNIT) for g in inputs.guidance[-1:]]
         outbox, commands = outbox.due(t, seconds(self.retry_s), CONTROL_UNIT)
         send += commands
@@ -140,6 +162,7 @@ class ControlUnitBridge(AbstractNode[BridgeState, Inputs, Outputs]):
             send.append(heartbeat(dialect.MAV_TYPE_ONBOARD_CONTROLLER))
         seq, frames = pack(send, MISSION_UNIT, state.seq, t)
 
+        # 4. State outputs, only on change. `key` drops the stamp, so a repeated status is not a change.
         key = (Maneuver(status.maneuver), status.done) if status is not None else state.status
         out = Outputs(
             uplink=frames,

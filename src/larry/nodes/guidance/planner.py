@@ -20,20 +20,27 @@ from larry.core.triggers import Activation, OnWrite, Triggers
 @dataclass(frozen=True, slots=True)
 class Inputs:
     mission: Annotated[Latest[Mission], StateIn(Mission)]
+    """The goal (`has_goal`, `goal`). A write triggers the step."""
     vehicle_state: Annotated[Latest[VehicleState], StateIn(VehicleState)]
+    """The start of the path. Read only; a write does not trigger the step."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Outputs:
     path: Annotated[Path | None, StateOut(Path)] = None
+    """From the vehicle position to the goal (local frame). `valid=False`: no goal. None: unchanged."""
 
 
 @register("guidance.straight_line_planner")
 @final
 @dataclass(frozen=True, slots=True)
 class StraightLinePlanner(AbstractNode[Vec | None, Inputs, Outputs]):
-    """State: the goal of the current path (None: no path)."""
+    """Plans a straight line when the goal changes (R-F-03); see the module docstring.
+
+    State: the goal of the current path (None: no path).
+    Triggers: OnWrite mission only; the path start is the vehicle position at that step.
+    """
 
     name: str = "planner"
 
@@ -47,10 +54,11 @@ class StraightLinePlanner(AbstractNode[Vec | None, Inputs, Outputs]):
 
     @override
     def step(self, state: Vec | None, inputs: Inputs, act: Activation, /) -> tuple[Vec | None, Outputs]:
-        m, v = inputs.mission.value, inputs.vehicle_state.value
-        goal = vec(m.goal) if m is not None and m.has_goal and v is not None else None
+        mission, vehicle = inputs.mission.value, inputs.vehicle_state.value
+        # No vehicle position means no start point: treat it as no goal.
+        goal = vec(mission.goal) if mission is not None and mission.has_goal and vehicle is not None else None
         if goal == state:
             return state, Outputs()
-        if goal is None or v is None:
+        if goal is None or vehicle is None:
             return None, Outputs(Path(Header(act.t), False, (0.0, 0.0), (0.0, 0.0)))
-        return goal, Outputs(Path(Header(act.t), True, vec(v.position), goal))
+        return goal, Outputs(Path(Header(act.t), True, vec(vehicle.position), goal))

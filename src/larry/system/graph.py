@@ -50,6 +50,8 @@ from larry.core.ports import (
 @final
 @dataclass(frozen=True, slots=True)
 class StreamService:
+    """A Stream service: `[services] name = { stream = "larry::T" }`."""
+
     type: type[Message]
     external: bool = False
     """Written outside the graph (a driver or link adapter on the vehicle): no writer needed."""
@@ -58,28 +60,36 @@ class StreamService:
 @final
 @dataclass(frozen=True, slots=True)
 class StateService:
+    """A State service: `[services] name = { state = "larry::T" }`."""
+
     type: type[Message]
     external: bool = False
+    """Written outside the graph (a driver or link adapter on the vehicle): no writer needed."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class EventService:
+    """An Event service: `[services] name = { event = "larry::E" }`. `type` is the id enum."""
+
     type: type[IntEnum]
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class RequestService:
+    """A Request service: `[services] name = { request = "larry::Q", reply = "larry::R" }`."""
+
     request: type[Message]
     reply: type[Message]
 
 
 type Service = StreamService | StateService | EventService | RequestService
+"""A service declaration. The launcher creates one iceoryx2 service per entry (larry.runtime.transports.iox)."""
 
 
 class GraphError(ValueError):
-    pass
+    """A wiring mistake found when a `Graph` is built. The message names the instance, port, or service."""
 
 
 # --- instances --------------------------------------------------------------------------
@@ -88,24 +98,32 @@ class GraphError(ValueError):
 @final
 @dataclass(frozen=True)
 class Instance:
-    """A node plus its wiring (port name -> service name)."""
+    """A node plus its wiring (port name -> service name).
+
+    The config (larry.system.config) builds one per enabled `[nodes.X]` table.
+    The runner, the recorder and replay read the node and its ports from here.
+    """
 
     node: AbstractNode[Any, Any, Any]
     wiring: Mapping[str, str] = field(default_factory=dict[str, str])
 
     @property
     def name(self) -> str:
+        """The instance name (`node.name`)."""
         return self.node.name
 
     @cached_property
     def inputs(self) -> dict[str, InSpec]:
+        """Input port name -> spec, from the node's Inputs dataclass."""
         return input_ports(self.node.inputs)
 
     @cached_property
     def outputs(self) -> dict[str, OutSpec]:
+        """Output port name -> spec, from the node's Outputs dataclass (WakeAt excluded)."""
         return output_ports(self.node.outputs)
 
     def service(self, port: str) -> str:
+        """The service that `port` is wired to. Raises GraphError if it is not wired."""
         if port not in self.wiring:
             raise GraphError(f"{self.name}.{port}: port is not wired")
         return self.wiring[port]
@@ -114,15 +132,19 @@ class Instance:
 @final
 @dataclass(frozen=True, slots=True)
 class Target:
-    """An input that a write reaches."""
+    """An input that a write reaches: an element of `Graph.fanout`."""
 
     instance: str
     port: str
     only_requester: bool = False
-    """A reply reaches only the client that sent the request."""
+    """True for a ReplyIn: a reply reaches only the client that sent the request.
+
+    The conductor then marks this target only if the commit's `replied_to` names it.
+    """
 
 
 def _matches(spec: InSpec | OutSpec, service: Service) -> bool:
+    """True if the port spec fits the service: the same kind and the same message type(s)."""
     match spec, service:
         case (StreamIn() | StreamOut(), StreamService()):
             return spec.type is service.type
@@ -141,13 +163,23 @@ def _matches(spec: InSpec | OutSpec, service: Service) -> bool:
 @final
 @dataclass(frozen=True)
 class Graph:
+    """The whole system: the services and the wired instances, checked when built.
+
+    Built by `larry.system.config.resolve` (from TOML or an artifact) or directly
+    in tests. Construction raises GraphError on any check of the module
+    docstring. A Graph that exists is valid; it is read-only after that.
+    The launcher sizes the services from it; the conductor uses `fanout`.
+    """
+
     services: Mapping[str, Service]
+    """Service name -> declaration."""
     instances: tuple[Instance, ...]
 
     def __post_init__(self) -> None:
         self._check()
 
     def instance(self, name: str) -> Instance:
+        """The instance named `name`. Raises KeyError if there is none."""
         for inst in self.instances:
             if inst.name == name:
                 return inst
@@ -155,7 +187,12 @@ class Graph:
 
     @cached_property
     def fanout(self) -> dict[tuple[str, str], tuple[Target, ...]]:
-        """(writer instance, output port) -> the inputs that the write reaches."""
+        """(writer instance, output port) -> the inputs that the write reaches, sorted.
+
+        The sim conductor (larry.runtime.sim) calls `Schedule.written` on each
+        target after a commit. A RequestOut reaches only the server's RequestIn;
+        a ReplyOut reaches only ReplyIn targets (each with `only_requester`).
+        """
         readers: dict[str, list[Target]] = {}
         for inst in self.instances:
             for port, spec in inst.inputs.items():
@@ -175,10 +212,13 @@ class Graph:
     # --- validation ---
 
     def _check(self) -> None:
+        """Run every check of the module docstring; raise GraphError on the first failure."""
         names = [i.name for i in self.instances]
         if dupes := sorted({n for n in names if names.count(n) > 1}):
             raise GraphError(f"duplicate instance names: {dupes}")
 
+        # Pass 1, per instance: the wiring fits the ports. Collect who writes,
+        # reads and serves each service.
         writers: dict[str, list[str]] = {}
         readers: dict[str, list[str]] = {}
         servers: dict[str, list[str]] = {}
@@ -211,6 +251,7 @@ class Graph:
             if loops := sorted(reads & writes):
                 raise GraphError(f"{inst.name}: reads services it writes: {loops}")
 
+        # Pass 2, per service: writer and server counts, then the readers' writers.
         for service_name, service in self.services.items():
             ws = writers.get(service_name, [])
             if isinstance(service, (StreamService, StateService)) and len(ws) > 1:
@@ -245,6 +286,7 @@ class Graph:
 
 
 def _describe(x: InSpec | OutSpec | Service) -> str:
+    """A short name for error messages, e.g. "StreamIn[Distance]"."""
     match x:
         case RequestIn() | RequestOut() | RequestService():
             return f"{type(x).__name__}[{x.request.__name__}, {x.reply.__name__}]"

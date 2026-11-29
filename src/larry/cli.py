@@ -16,6 +16,10 @@ import sys
 
 
 def main(argv: list[str] | None = None) -> None:
+    """Dispatch `larry COMMAND ...` to the command's module (see the module docstring).
+
+    `argv` defaults to `sys.argv[1:]`; tests pass their own.
+    """
     args = sys.argv[1:] if argv is None else argv
     if not args or args[0] in ("-h", "--help"):
         print(__doc__)

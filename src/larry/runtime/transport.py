@@ -24,6 +24,8 @@ from larry.core.ports import Incoming, RequestId, Response
 
 
 class AbstractStreamReader[T: Message](Module, abc.ABC):
+    """The reading end of a Stream input port (a subscriber with a buffer of `depth` messages)."""
+
     __slots__ = ()
 
     @abc.abstractmethod
@@ -32,10 +34,13 @@ class AbstractStreamReader[T: Message](Module, abc.ABC):
 
 
 class AbstractStreamWriter[T: Message](Module, abc.ABC):
+    """The writing end of a Stream output port."""
+
     __slots__ = ()
 
     @abc.abstractmethod
-    def write(self, t: Time, msg: T) -> None: ...
+    def write(self, t: Time, msg: T) -> None:
+        """Send one message, stamped t, and notify the readers."""
 
 
 @final
@@ -49,6 +54,8 @@ class Stored[T: Message]:
 
 
 class AbstractStateReader[T: Message](Module, abc.ABC):
+    """The reading end of a State input port (one shared value; reading does not consume it)."""
+
     __slots__ = ()
 
     @abc.abstractmethod
@@ -57,13 +64,18 @@ class AbstractStateReader[T: Message](Module, abc.ABC):
 
 
 class AbstractStateWriter[T: Message](Module, abc.ABC):
+    """The writing end of a State output port."""
+
     __slots__ = ()
 
     @abc.abstractmethod
-    def write(self, t: Time, value: T) -> None: ...
+    def write(self, t: Time, value: T) -> None:
+        """Replace the stored value (stamped t, write count + 1) and notify the readers."""
 
 
 class AbstractEventReader(Module, abc.ABC):
+    """The reading end of an Event input port: ids only, no payload."""
+
     __slots__ = ()
 
     @abc.abstractmethod
@@ -72,13 +84,18 @@ class AbstractEventReader(Module, abc.ABC):
 
 
 class AbstractEventWriter(Module, abc.ABC):
+    """The writing end of an Event output port (many writers can share one service)."""
+
     __slots__ = ()
 
     @abc.abstractmethod
-    def write(self, t: Time, ids: frozenset[int]) -> None: ...
+    def write(self, t: Time, ids: frozenset[int]) -> None:
+        """Signal each id. `t` is the step time; events carry no stamp, so implementations may ignore it."""
 
 
 class AbstractServer[Q: Message, R: Message](Module, abc.ABC):
+    """The server end of a Request port (RequestIn + ReplyOut on one node): one server, many clients."""
+
     __slots__ = ()
 
     @abc.abstractmethod
@@ -91,10 +108,13 @@ class AbstractServer[Q: Message, R: Message](Module, abc.ABC):
 
 
 class AbstractClient[Q: Message, R: Message](Module, abc.ABC):
+    """The client end of a Request port (RequestOut + ReplyIn on one node)."""
+
     __slots__ = ()
 
     @abc.abstractmethod
-    def send(self, t: Time, seq: int, request: Q) -> None: ...
+    def send(self, t: Time, seq: int, request: Q) -> None:
+        """Send one request, stamped t. `seq` is the node's own number; the reply carries it back."""
 
     @abc.abstractmethod
     def take(self) -> tuple[Response[R], ...]:
@@ -108,6 +128,8 @@ class AbstractTransport(Module, abc.ABC):
     """Makes the endpoints of one node. `service` is the service name from the graph."""
 
     __slots__ = ()
+
+    # One factory per endpoint kind. The runner calls each once per port, at construction.
 
     @abc.abstractmethod
     def stream_reader[T: Message](self, service: str, type_: type[T], depth: int) -> AbstractStreamReader[T]: ...

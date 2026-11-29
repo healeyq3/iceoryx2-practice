@@ -27,27 +27,35 @@ from larry.core.triggers import Activation, Deadline, OnWrite, Triggers
 @dataclass(frozen=True, slots=True)
 class Inputs:
     distance: Annotated[tuple[Distance, ...], StreamIn(Distance, depth=4)]
+    """Ultrasonic samples (m, forward) since the last step."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Outputs:
     brake: Annotated[tuple[BrakeCommand, ...], StreamOut(BrakeCommand)] = ()
+    """At most one command, in the step that engages the brake. Its distance is NaN on a sensor timeout."""
     alarms: Annotated[frozenset[Alarm], EventOut(Alarm)] = frozenset()
+    """OBSTACLE_TOO_CLOSE when a sample engages the brake (not on a sensor timeout)."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class BrakeState:
     seen: bool = False
+    """A sample has arrived: from then on a silent sensor engages the brake."""
     engaged: bool = False
+    """Latched: once engaged, the node writes nothing more."""
 
 
 @register("safety.emergency_brake")
 @final
 @dataclass(frozen=True, slots=True)
 class EmergencyBrake(AbstractNode[BrakeState, Inputs, Outputs]):
+    """The emergency brake (R-F-04, R-N-02); the module docstring has the rules."""
+
     threshold_m: float = 5.0
+    """A sample nearer than this engages the brake (m)."""
     timeout_s: float = 0.25  # 2.5 periods of the 10 Hz ultrasonic sensor
     name: str = "emergency_brake"
 

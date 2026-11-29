@@ -32,13 +32,20 @@ from larry.runtime.transport import (
 @final
 @dataclass(slots=True)
 class _RequestChannel:
+    """One request service: the requests not yet taken by the server, and each client's replies not yet taken."""
+
     requests: list[Incoming[Any]] = field(default_factory=list[Incoming[Any]])
     replies: dict[str, list[Response[Any]]] = field(default_factory=dict[str, list[Response[Any]]])
 
 
 @final
 class Bus:
-    """The shared medium: one queue per (stream, reader), one slot per state, and so on."""
+    """The shared medium of an in-process sim: every service's buffers, keyed by service name.
+
+    One queue per (stream, reader), one slot per State, one pending set per (event, reader),
+    one channel per request service. Each node gets its own MemoryTransport (`transport`),
+    and all of them share these buffers. A service is bound to one kind and type on first use.
+    """
 
     __slots__ = ("_types", "_streams", "_states", "_events", "_requests")
 
@@ -50,14 +57,17 @@ class Bus:
         self._requests: dict[str, _RequestChannel] = {}
 
     def transport(self, node_name: str) -> "MemoryTransport":
+        """A transport for one node (the name identifies it as a request client)."""
         return MemoryTransport(self, node_name)
 
     def _typed(self, service: str, t: object) -> None:
+        """Bind the service to a kind and message type on first use; raise TypeError on a mismatch later."""
         known = self._types.setdefault(service, t)
         if known != t:
             raise TypeError(f"service {service!r} carries {known}, not {t}")
 
     def stream_queues(self, service: str, t: type[Message]) -> list[deque[Message]]:
+        """The readers' queues of a stream (a writer appends to each)."""
         self._typed(service, ("stream", t))
         return self._streams.setdefault(service, [])
 
@@ -67,10 +77,12 @@ class Bus:
         return self._states.setdefault(service, [])
 
     def event_sets(self, service: str) -> list[set[int]]:
+        """The readers' pending id sets of an event service (a writer adds to each)."""
         self._typed(service, "event")
         return self._events.setdefault(service, [])
 
     def request_channel(self, service: str, q: type[Message], r: type[Message]) -> _RequestChannel:
+        """The channel shared by the server and all clients of a request service."""
         self._typed(service, ("request", q, r))
         return self._requests.setdefault(service, _RequestChannel())
 
@@ -203,6 +215,8 @@ class _Client[Q: Message, R: Message](AbstractClient[Q, R]):
 
 @final
 class MemoryTransport(AbstractTransport):
+    """One node's endpoints on a Bus. Every write copies, so a node never shares a value with another."""
+
     __slots__ = ("_bus", "_name")
 
     def __init__(self, bus: Bus, node_name: str) -> None:

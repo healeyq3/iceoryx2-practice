@@ -31,6 +31,7 @@ HEADER = (
 
 
 def generate(source: Path) -> str:
+    """The text of dialect.py for the dialect XML `source`, with HEADER on top. Raises RuntimeError if mavgen fails."""
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         shutil.copy(source, work / "larry_mavlink.xml")
@@ -46,6 +47,7 @@ def generate(source: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """`larry gen`: write dialect.py, or with --check exit 1 if it is out of date."""
     parser = argparse.ArgumentParser(prog="larry gen", description="Generate the Python MAVLink dialect from idl/larry_mavlink.xml.")
     parser.add_argument("source", nargs="?", type=Path, default=DEFAULT_SOURCE)
     parser.add_argument("-o", "--output", type=Path, default=DEFAULT_OUTPUT)

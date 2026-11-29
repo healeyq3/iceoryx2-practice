@@ -33,16 +33,18 @@ from larry.system.graph import EventService, Graph, GraphError, Instance, Reques
 from larry.core.registry import kinds
 
 ARTIFACT_FORMAT = 1
+"""The artifact's `format` field. Bump it when the artifact's shape changes."""
 
 # Packages whose node kinds a config may use (`node_packages = [...]`). An
 # allowlist: a config cannot import arbitrary code. larry.nodes is always in.
 NODE_PACKAGES = ("larry.nodes", "fakes.nodes")
 
 type Table = dict[str, Any]
+"""A TOML table, as `tomllib` returns it."""
 
 
 class ConfigError(ValueError):
-    pass
+    """An invalid config, overlay or artifact. The message names the location (e.g. `nodes.x.params`)."""
 
 
 # --- merge ----------------------------------------------------------------------
@@ -54,10 +56,14 @@ def _as_table(value: object) -> Table | None:
 
 
 def merge(base: Mapping[str, object], overlay: Mapping[str, object]) -> Table:
-    """Deep-merge `overlay` over `base` (see module docstring for the rules)."""
+    """Deep-merge `overlay` over `base` (see module docstring for the rules). Returns a new table.
+
+    Called by `load` for each file, and by replay (larry.record.replay) for `--set`.
+    """
     out: Table = copy.deepcopy(dict(base))
     for key, value in overlay.items():
         table, current = _as_table(value), _as_table(out.get(key))
+        # `nodes` is special: a node whose `kind` changes drops its old params and wiring.
         if key == "nodes" and table is not None:
             nodes: Table = current if current is not None else {}
             for name, node in table.items():
@@ -80,6 +86,7 @@ def merge(base: Mapping[str, object], overlay: Mapping[str, object]) -> Table:
 
 
 def _expect_keys(where: str, table: Mapping[str, Any], allowed: set[str], required: set[str] = set()) -> None:
+    """Raise ConfigError on a key not in `allowed`, or a missing key of `required`."""
     if unknown := sorted(set(table) - allowed):
         raise ConfigError(f"{where}: unknown keys {unknown}; allowed: {sorted(allowed)}")
     if missing := sorted(required - set(table)):
@@ -87,12 +94,14 @@ def _expect_keys(where: str, table: Mapping[str, Any], allowed: set[str], requir
 
 
 def _table(where: str, value: Any) -> Table:
+    """`value` as a table; raise ConfigError if it is not one."""
     if not isinstance(value, dict):
         raise ConfigError(f"{where}: expected a table, got {type(value).__name__}")
     return value  # pyright: ignore[reportUnknownVariableType]
 
 
 def _message(where: str, name: object) -> type[Message]:
+    """The message class for an IDL scoped name ("larry::Distance")."""
     if not isinstance(name, str) or name not in messages.REGISTRY:
         raise ConfigError(f"{where}: unknown message {name!r}; known: {sorted(messages.REGISTRY)}")
     return messages.REGISTRY[name]
@@ -127,11 +136,15 @@ def _services(data: Table) -> dict[str, Service]:
     return out
 
 
+# Configurable param type -> the TOML value types it accepts (an int is a valid float).
 _SCALARS: dict[type, tuple[type, ...]] = {int: (int,), float: (float, int), str: (str,), bool: (bool,)}
 
 
 def _params(where: str, cls: type, params: Table) -> Table:
-    """Check params against the node's dataclass fields: names, types, required."""
+    """Check params against the node's dataclass fields: names, types, required.
+
+    Returns the params with ints converted to float where the field is a float.
+    """
     settable = {f.name: f for f in dataclasses.fields(cls) if f.init and f.name != "name"}
     hints = get_type_hints(cls)
     if unknown := sorted(set(params) - set(settable)):
@@ -151,6 +164,7 @@ def _params(where: str, cls: type, params: Table) -> Table:
 
 
 def _instances(data: Table) -> tuple[Instance, ...]:
+    """One Instance per enabled `[nodes.X]` table: the registered kind, built with its params, plus its wiring."""
     registry = kinds()
     out: list[Instance] = []
     for name, node in _table("nodes", data.get("nodes", {})).items():
@@ -172,19 +186,28 @@ def _instances(data: Table) -> tuple[Instance, ...]:
 
 
 def _canonical(data: Table) -> str:
+    """The JSON form that `Resolved.hash` hashes: sorted keys, no spaces."""
     return json.dumps(data, sort_keys=True, separators=(",", ":"))
 
 
 @dataclass(frozen=True)
 class Resolved:
-    """A merged, validated configuration."""
+    """A merged, validated configuration: what `load`, `load_artifact` and `resolve` return.
+
+    The launcher (larry.runtime.launch) writes its artifact and starts the nodes
+    from it; each node process (larry.runtime.proc) loads the artifact again; the
+    recorder copies `data` into each recording's header.
+    """
 
     data: Table
+    """The merged config (without `[overlay]` tables)."""
     graph: Graph
     sources: tuple[str, ...]
+    """The files merged, in load order (for the reader only; not hashed)."""
 
     @property
     def hash(self) -> str:
+        """The first 16 hex digits of SHA-256 over the canonical JSON of `data`."""
         return hashlib.sha256(_canonical(self.data).encode()).hexdigest()[:16]
 
     def schema_hashes(self) -> dict[str, str]:
@@ -202,6 +225,10 @@ class Resolved:
         return dict(sorted(out.items()))
 
     def artifact(self) -> Table:
+        """The deployable artifact (JSON-ready): format, config hash, schema hashes, sources, config.
+
+        `load_artifact` reads it back and checks the hashes.
+        """
         return {
             "format": ARTIFACT_FORMAT,
             "config_hash": self.hash,
@@ -212,6 +239,11 @@ class Resolved:
 
 
 def resolve(data: Table, sources: tuple[str, ...] = ()) -> Resolved:
+    """Validate a merged config and build its Graph. Raises ConfigError.
+
+    Imports the `node_packages` it names (from NODE_PACKAGES) first, so their
+    kinds are registered. Called by `load`, `load_artifact` and replay.
+    """
     _expect_keys("config", data, {"services", "nodes", "node_packages"})
     packages: object = data.get("node_packages", [])
     if not isinstance(packages, list) or any(p not in NODE_PACKAGES for p in cast(list[object], packages)):
@@ -252,6 +284,7 @@ def _with_requirements(paths: tuple[Path, ...]) -> list[Path]:
 
 
 def _read(path: Path) -> Table:
+    """Parse one TOML file; raise ConfigError on a syntax error."""
     try:
         return tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as e:
@@ -259,7 +292,10 @@ def _read(path: Path) -> Table:
 
 
 def load(base: Path, *overlays: Path, override: Mapping[str, Any] | None = None) -> Resolved:
-    """Load a base TOML, apply overlays in order (each after the files it requires), then an optional override."""
+    """Load a base TOML, apply overlays in order (each after the files it requires), then an optional override.
+
+    The launcher (larry.runtime.launch) and `larry check` call it. Raises ConfigError.
+    """
     data: Table = {}
     files = _with_requirements((base, *overlays))
     for path in files:
@@ -270,7 +306,11 @@ def load(base: Path, *overlays: Path, override: Mapping[str, Any] | None = None)
 
 
 def load_artifact(path: Path) -> Resolved:
-    """Load a resolved artifact (from `check`), verifying it matches this code."""
+    """Load a resolved artifact (from `check`), verifying it matches this code.
+
+    Each node process (larry.runtime.proc) calls it at startup. Raises ConfigError
+    if the format, the config hash, or a schema hash differs.
+    """
     art = json.loads(path.read_text())
     if art.get("format") != ARTIFACT_FORMAT:
         raise ConfigError(f"{path}: artifact format {art.get('format')!r}, expected {ARTIFACT_FORMAT}")
@@ -286,6 +326,7 @@ def load_artifact(path: Path) -> Resolved:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """`larry check`: load and validate a config, print its nodes, and optionally write the artifact."""
     parser = argparse.ArgumentParser(prog="larry check", description="Check a Larry configuration and write the resolved artifact.")
     parser.add_argument("base", type=Path)
     parser.add_argument("-O", "--overlay", type=Path, action="append", default=[])

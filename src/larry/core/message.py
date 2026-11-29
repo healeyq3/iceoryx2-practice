@@ -15,12 +15,17 @@ class Message(ctypes.Structure):
     """
 
     IDL_NAME: ClassVar[str]
+    """The IDL scoped name, e.g. "larry::Distance"."""
     SCHEMA_HASH: ClassVar[str]
+    """Hash of the type's full IDL definition; changes when the layout can change (larry.idl.generator)."""
     SIZE: ClassVar[int]
+    """Size in bytes, from the C layout rules."""
     ALIGN: ClassVar[int]
+    """Alignment in bytes, from the C layout rules."""
 
     @override
     def __eq__(self, other: object) -> bool:
+        """Equal if the same type and the same bytes."""
         return type(other) is type(self) and bytes(self) == bytes(other)  # pyright: ignore[reportArgumentType]
 
     __hash__ = None  # pyright: ignore[reportAssignmentType]  # mutable: not hashable
@@ -45,6 +50,7 @@ class Message(ctypes.Structure):
 
 
 def _show(value: object) -> str:
+    """A short repr of one field value: floats to 3 decimals, arrays as lists."""
     if isinstance(value, float):
         return f"{value:.3f}"
     if isinstance(value, ctypes.Array):

@@ -17,11 +17,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+"""The repository root (holds `idl/`)."""
 DEFAULT_SOURCE = ROOT / "idl" / "larry.idl"
 DEFAULT_OUTPUT = Path(__file__).resolve().parent.parent / "messages.py"
+"""src/larry/messages.py: the generated module that nodes import."""
 
 
 class IdlError(ValueError):
+    """An IDL source error. `line` is the source line (0: no single line, e.g. a name check)."""
+
     def __init__(self, msg: str, line: int) -> None:
         super().__init__(f"line {line}: {msg}")
         self.line = line
@@ -32,12 +36,15 @@ class IdlError(ValueError):
 
 @dataclass(frozen=True)
 class Primitive:
+    """A fixed-size IDL primitive type and its ctypes equivalent. Its alignment equals its size."""
+
     idl: str  # canonical IDL spelling
     ctype: str  # ctypes name
     size: int
 
     @property
     def align(self) -> int:
+        """Alignment in bytes (= size, as in C on the supported platforms)."""
         return self.size
 
 
@@ -60,6 +67,7 @@ PRIMITIVES: dict[str, Primitive] = {
         Primitive("double", "c_double", 8),
     ]
 }
+# Multi-word IDL spellings -> canonical PRIMITIVES keys.
 ALIASES = {
     "short": "int16",
     "unsigned short": "uint16",
@@ -68,39 +76,54 @@ ALIASES = {
     "long long": "int64",
     "unsigned long long": "uint64",
 }
+# IDL keywords outside the supported subset (variable size or not needed); they get a clear error.
 REJECTED = {"string", "wstring", "sequence", "map", "any", "union", "typedef", "fixed", "long double", "wchar"}
 ENUM_SIZE = 4  # IDL enums are 32-bit
 
 
 @dataclass(frozen=True)
 class Field:
+    """One struct field."""
+
     name: str
     type_name: str  # primitive key, or a struct/enum name
     dims: tuple[int, ...]
+    """Array dimensions, outermost first; () for a scalar."""
     comment: str = ""
+    """The comment on the field's line; it becomes a comment in the generated code."""
 
 
 @dataclass(frozen=True)
 class Struct:
+    """One IDL struct: a message type."""
+
     name: str
     fields: tuple[Field, ...]
     comment: str = ""
+    """The comment on the line before the definition; it becomes the class docstring."""
 
 
 @dataclass(frozen=True)
 class Enum:
+    """One IDL enum: an Event id type, or a struct field's type (stored as uint32)."""
+
     name: str
     members: tuple[tuple[str, int], ...]
+    """(name, value) in source order."""
     comment: str = ""
+    """The comment on the line before the definition; it becomes the class docstring."""
 
 
 @dataclass(frozen=True)
 class Module:
+    """One IDL module: the parsed file. Structs are in source order (a struct uses only earlier ones)."""
+
     name: str
     structs: tuple[Struct, ...]
     enums: tuple[Enum, ...]
 
     def scoped(self, name: str) -> str:
+        """The IDL scoped name of a type: "larry::Distance". iceoryx2 matches payload types by it."""
         return f"{self.name}::{name}"
 
 
@@ -114,12 +137,16 @@ _TOKEN = re.compile(
 
 @dataclass(frozen=True)
 class Token:
+    """One lexical token."""
+
     kind: str
+    """A group name of `_TOKEN` ("ident", "int", "punct", "comment"), or "eof"."""
     text: str
     line: int
 
 
 def tokenize(src: str) -> list[Token]:
+    """IDL source -> tokens, ending with an "eof" token. Comments are kept (whitespace-normalized); whitespace is dropped."""
     tokens: list[Token] = []
     pos, line = 0, 1
     while pos < len(src):
@@ -145,6 +172,8 @@ def tokenize(src: str) -> list[Token]:
 
 @dataclass
 class _Parser:
+    """A recursive-descent parser over the tokens, for the supported subset (docs/idl.md §5)."""
+
     tokens: list[Token]
     pos: int = 0
     comments: list[Token] = field(default_factory=list[Token])
@@ -157,21 +186,25 @@ class _Parser:
             self.pos += 1
 
     def peek(self) -> Token:
+        """The next non-comment token, not consumed."""
         self._skip_comments()
         return self.tokens[self.pos]
 
     def next(self) -> Token:
+        """Consume and return the next non-comment token."""
         tok = self.peek()
         self.pos += 1
         return tok
 
     def expect(self, text: str) -> Token:
+        """Consume the next token; raise IdlError if its text is not `text`."""
         tok = self.next()
         if tok.text != text:
             raise IdlError(f"expected {text!r}, got {tok.text or 'end of file'!r}", tok.line)
         return tok
 
     def ident(self) -> Token:
+        """Consume the next token; raise IdlError if it is not a name."""
         tok = self.next()
         if tok.kind != "ident":
             raise IdlError(f"expected a name, got {tok.text!r}", tok.line)
@@ -183,11 +216,13 @@ class _Parser:
         return docs[-1].text if docs else ""
 
     def trailing_comment(self, line: int) -> str:
+        """The last comment on `line`, if any (a field's end-of-line comment)."""
         self._skip_comments()
         same = [c for c in self.comments if c.line == line]
         return same[-1].text if same else ""
 
     def module(self) -> Module:
+        """The whole file: exactly one `module NAME { ... };`."""
         self.expect("module")
         name = self.ident().text
         self.expect("{")
@@ -211,6 +246,7 @@ class _Parser:
         return Module(name, tuple(structs), tuple(enums))
 
     def struct(self) -> Struct:
+        """`struct NAME { field; ... };` with at least one field."""
         start = self.expect("struct")
         name = self.ident().text
         if self.peek().text == ":":
@@ -245,6 +281,7 @@ class _Parser:
         return ALIASES.get(spelled, spelled), first.line
 
     def field(self) -> Field:
+        """`TYPE NAME[N]...;`"""
         type_name, _line = self.type_spec()
         name = self.ident().text
         dims: list[int] = []
@@ -259,6 +296,7 @@ class _Parser:
         return Field(name, type_name, tuple(dims), self.trailing_comment(semi.line))
 
     def enum(self) -> Enum:
+        """`enum NAME { A, @value(5) B, ... };`. Values count up from 0, or from the last `@value`."""
         start = self.expect("enum")
         name = self.ident().text
         self.expect("{")
@@ -295,12 +333,14 @@ class _Parser:
 
 
 def parse(src: str) -> Module:
+    """IDL source -> a checked Module. Raises IdlError."""
     module = _Parser(tokenize(src)).module()
     _check_names(module)
     return module
 
 
 def _check_names(module: Module) -> None:
+    """Raise IdlError on a duplicate name, an unknown field type, or a struct used before its definition."""
     known: dict[str, str] = {}
     for kind, name in [*(("struct", s.name) for s in module.structs), *(("enum", e.name) for e in module.enums)]:
         if name in known or name in PRIMITIVES:
@@ -323,17 +363,22 @@ def _check_names(module: Module) -> None:
 
 @dataclass(frozen=True)
 class Layout:
+    """The C memory layout of one struct: what ctypes and any other language must agree on."""
+
     size: int
+    """Bytes, including trailing padding."""
     align: int
     offsets: tuple[tuple[str, int], ...]
+    """(field name, byte offset) in field order."""
 
 
 def _round_up(n: int, align: int) -> int:
+    """The smallest multiple of `align` that is >= n."""
     return (n + align - 1) // align * align
 
 
 def layouts(module: Module) -> dict[str, Layout]:
-    """C layout rules (docs/idl.md §5), computed without ctypes."""
+    """Struct name -> its Layout, by the C layout rules (docs/idl.md §5), computed without ctypes."""
     enums = {e.name for e in module.enums}
     out: dict[str, Layout] = {}
     for s in module.structs:
@@ -375,6 +420,7 @@ def schema_hashes(module: Module) -> dict[str, str]:
 
 
 def _ctype_expr(f: Field, enums: set[str]) -> str:
+    """The ctypes type expression for a field, as Python source (arrays as `T * N`)."""
     if f.type_name in PRIMITIVES:
         base = f"ctypes.{PRIMITIVES[f.type_name].ctype}"
     elif f.type_name in enums:
@@ -401,6 +447,11 @@ def _py_type(f: Field, enums: set[str]) -> str:
 
 
 def generate_python(module: Module, source_name: str) -> str:
+    """The source of larry.messages: one IntEnum per enum, one Message per struct, and the registries.
+
+    `source_name` is the IDL path written into the header comment. The output
+    is deterministic, so `larry gen --check` can compare it with the file.
+    """
     lays, hashes = layouts(module), schema_hashes(module)
     enums = {e.name for e in module.enums}
     names = [e.name for e in module.enums] + [s.name for s in module.structs]
@@ -463,6 +514,7 @@ def generate_python(module: Module, source_name: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """`larry gen`: write the generated messages, or with `--check` exit 1 if the file is out of date."""
     parser = argparse.ArgumentParser(prog="larry gen", description="Generate Python messages from OMG IDL (subset).")
     parser.add_argument("source", nargs="?", type=Path, default=DEFAULT_SOURCE)
     parser.add_argument("-o", "--output", type=Path, default=DEFAULT_OUTPUT)
