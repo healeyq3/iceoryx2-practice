@@ -7,7 +7,7 @@ from typing import ClassVar
 
 from larry.message import Message
 
-__all__ = ['Actuation', 'Battery', 'BrakeCommand', 'CommandResult', 'CommandVerdict', 'ControlUnitStatus', 'Distance', 'DistanceEvent', 'EVENT_REGISTRY', 'Guidance', 'Header', 'HealthEvent', 'HealthFlag', 'Maneuver', 'ManeuverRequest', 'MavlinkFrame', 'Mission', 'Obstacle', 'OperatorCommand', 'OperatorCommandKind', 'Phase', 'PhaseChange', 'Position', 'REGISTRY', 'State']
+__all__ = ['Actuation', 'Battery', 'BrakeCommand', 'CommandResult', 'CommandVerdict', 'ControlUnitStatus', 'Distance', 'DistanceEvent', 'EVENT_REGISTRY', 'Guidance', 'Header', 'HealthEvent', 'HealthFlag', 'Maneuver', 'ManeuverRequest', 'MavlinkFrame', 'Mission', 'Obstacle', 'OperatorCommand', 'OperatorCommandKind', 'Phase', 'PhaseChange', 'Position', 'REGISTRY', 'SCHEMAS', 'State']
 
 
 class OperatorCommandKind(IntEnum):
@@ -392,4 +392,30 @@ EVENT_REGISTRY: dict[str, type[IntEnum]] = {
     "larry::HealthFlag": HealthFlag,
     "larry::DistanceEvent": DistanceEvent,
     "larry::HealthEvent": HealthEvent,
+}
+# IDL scoped name -> canonical definition (nested types expanded); SCHEMA_HASH hashes it.
+SCHEMAS: dict[str, str] = {
+    'larry::OperatorCommandKind': 'enum larry::OperatorCommandKind{START_UP=0,LEAVE_BASE=1,TASK=2,ABORT=3,RETURN_TO_BASE=4,UNLOAD_DONE=5,CLEAR_FAULT=6}',
+    'larry::Phase': 'enum larry::Phase{IDLE_AT_BASE=0,READY=1,LEAVE_BASE=2,DRIVE_TO_TASK=3,PARK_AND_UNLOAD=4,RETURN_TO_BASE=5,CONTROLLED_STOP=6}',
+    'larry::Maneuver': 'enum larry::Maneuver{HOLD=0,FOLLOW_GUIDANCE=1,LEAVE_BASE=2,PARK=3}',
+    'larry::CommandResult': 'enum larry::CommandResult{ACCEPTED=0,TEMPORARILY_REJECTED=1,DENIED=2}',
+    'larry::HealthFlag': 'enum larry::HealthFlag{OBSTACLE_TOO_CLOSE=1,BRAKE_ENGAGED=2,CONTROL_UNIT_LINK_LOST=4,BATTERY_LOW=8}',
+    'larry::DistanceEvent': 'enum larry::DistanceEvent{OBSTACLE_TOO_CLOSE=5}',
+    'larry::HealthEvent': 'enum larry::HealthEvent{WALL_WAS_HIT=0,BATTERY_IS_LOW=1}',
+    'larry::Header': 'struct larry::Header{int64 stamp_ns}',
+    'larry::Distance': 'struct larry::Distance{struct larry::Header{int64 stamp_ns} header;double distance_in_meters;float some_other_property}',
+    'larry::Position': 'struct larry::Position{struct larry::Header{int64 stamp_ns} header;float position[2]}',
+    'larry::State': 'struct larry::State{struct larry::Header{int64 stamp_ns} header;float position[2];float velocity[2]}',
+    'larry::BrakeCommand': 'struct larry::BrakeCommand{struct larry::Header{int64 stamp_ns} header;boolean engaged;double distance_in_meters}',
+    'larry::Guidance': 'struct larry::Guidance{struct larry::Header{int64 stamp_ns} header;float velocity[2]}',
+    'larry::Actuation': 'struct larry::Actuation{struct larry::Header{int64 stamp_ns} header;float acceleration[2]}',
+    'larry::MavlinkFrame': 'struct larry::MavlinkFrame{struct larry::Header{int64 stamp_ns} header;uint16 length;octet data[280]}',
+    'larry::OperatorCommand': 'struct larry::OperatorCommand{struct larry::Header{int64 stamp_ns} header;uint32 command_id;enum larry::OperatorCommandKind{START_UP=0,LEAVE_BASE=1,TASK=2,ABORT=3,RETURN_TO_BASE=4,UNLOAD_DONE=5,CLEAR_FAULT=6} kind;float target[2]}',
+    'larry::Mission': 'struct larry::Mission{struct larry::Header{int64 stamp_ns} header;enum larry::Phase{IDLE_AT_BASE=0,READY=1,LEAVE_BASE=2,DRIVE_TO_TASK=3,PARK_AND_UNLOAD=4,RETURN_TO_BASE=5,CONTROLLED_STOP=6} phase;boolean has_goal;float goal[2];uint8 health;float progress;uint32 last_command_id}',
+    'larry::PhaseChange': 'struct larry::PhaseChange{struct larry::Header{int64 stamp_ns} header;enum larry::Phase{IDLE_AT_BASE=0,READY=1,LEAVE_BASE=2,DRIVE_TO_TASK=3,PARK_AND_UNLOAD=4,RETURN_TO_BASE=5,CONTROLLED_STOP=6} previous;enum larry::Phase{IDLE_AT_BASE=0,READY=1,LEAVE_BASE=2,DRIVE_TO_TASK=3,PARK_AND_UNLOAD=4,RETURN_TO_BASE=5,CONTROLLED_STOP=6} phase}',
+    'larry::ManeuverRequest': 'struct larry::ManeuverRequest{struct larry::Header{int64 stamp_ns} header;enum larry::Maneuver{HOLD=0,FOLLOW_GUIDANCE=1,LEAVE_BASE=2,PARK=3} maneuver}',
+    'larry::ControlUnitStatus': 'struct larry::ControlUnitStatus{struct larry::Header{int64 stamp_ns} header;enum larry::Maneuver{HOLD=0,FOLLOW_GUIDANCE=1,LEAVE_BASE=2,PARK=3} maneuver;boolean done}',
+    'larry::CommandVerdict': 'struct larry::CommandVerdict{struct larry::Header{int64 stamp_ns} header;uint32 command_id;enum larry::CommandResult{ACCEPTED=0,TEMPORARILY_REJECTED=1,DENIED=2} result}',
+    'larry::Battery': 'struct larry::Battery{struct larry::Header{int64 stamp_ns} header;float charge}',
+    'larry::Obstacle': 'struct larry::Obstacle{struct larry::Header{int64 stamp_ns} header;double distance_in_meters;uint8 sources}',
 }

@@ -321,29 +321,38 @@ def expand(paths: tuple[Path, ...]) -> list[tuple[Path, Table]]:
 def load(base: Path, *overlays: Path, override: Mapping[str, Any] | None = None) -> Resolved:
     """Load a base TOML, apply overlays in order (each after the overlays it
     `requires`), then an optional in-code override."""
-    data: Table = {}
-    files = expand((base, *overlays))
+    return apply({}, (base, *overlays), override)
+
+
+def apply(data: Table, overlays: tuple[Path, ...], override: Mapping[str, Any] | None = None, sources: tuple[str, ...] = ()) -> Resolved:
+    """`data` (a merged config, e.g. a recording's), then overlays (each after the
+    files it `requires`), then an optional in-code override."""
+    files = expand(overlays)
     for _, table in files:
         data = merge(data, table)
     if override:
         data = merge(data, override)
-    return resolve(data, tuple(str(p) for p, _ in files))
+    return resolve(data, (*sources, *(str(p) for p, _ in files)))
+
+
+def from_artifact(art: Mapping[str, Any], where: str) -> Resolved:
+    """A resolved artifact (from `check`, or held by a recording), verified against this code."""
+    if art.get("format") != ARTIFACT_FORMAT:
+        raise ConfigError(f"{where}: artifact format {art.get('format')!r}, expected {ARTIFACT_FORMAT}")
+    resolved = resolve(art["config"], tuple(art.get("sources", [])))
+    if resolved.hash != art["config_hash"]:
+        raise ConfigError(f"{where}: config hash mismatch (artifact edited or corrupted)")
+    if resolved.schema_hashes() != art["schema_hashes"]:
+        raise ConfigError(
+            f"{where}: message schemas differ from the ones it was checked against; rerun `larry.config check`. "
+            f"artifact={art['schema_hashes']} code={resolved.schema_hashes()}"
+        )
+    return resolved
 
 
 def load_artifact(path: Path) -> Resolved:
     """Load a resolved artifact (from `check`), verifying it matches this code."""
-    art = json.loads(path.read_text())
-    if art.get("format") != ARTIFACT_FORMAT:
-        raise ConfigError(f"{path}: artifact format {art.get('format')!r}, expected {ARTIFACT_FORMAT}")
-    resolved = resolve(art["config"], tuple(art.get("sources", [])))
-    if resolved.hash != art["config_hash"]:
-        raise ConfigError(f"{path}: config hash mismatch (artifact edited or corrupted)")
-    if resolved.schema_hashes() != art["schema_hashes"]:
-        raise ConfigError(
-            f"{path}: message schemas differ from the ones it was checked against; rerun `larry.config check`. "
-            f"artifact={art['schema_hashes']} code={resolved.schema_hashes()}"
-        )
-    return resolved
+    return from_artifact(json.loads(path.read_text()), str(path))
 
 
 def main() -> None:
