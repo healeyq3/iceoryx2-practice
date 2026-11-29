@@ -1,4 +1,4 @@
-# Architecture (branch `event-driven`)
+# Architecture
 
 Start here. This page tells you what the system is, in which order to read the code, and why each decision was made.
 The math is in `lockstep.md` §5–7. The requirements are in `about-larry.md`.
@@ -137,7 +137,10 @@ Sim (`configs/sim.toml`, package `fakes`): `sim_world` (dynamics, a wall, sensor
 - **Sensor readers and processors** (raw data → Distance) are not written: in sim the world replaces them (about-larry.md §7).
 - **Clearing a fault** (CLEAR_FAULT, E-16) is not modelled: brake and controlled stop latch.
 - **Removed from main:** the ZeroMQ transport and the tick runtime.
+- **Liveness as an Event** (design note D1): iceoryx2's dead-node event as an Event input of the brake. Not written.
 - **Cross-computer sim** (OQ-21): the conductor's pipes would become a network channel; the protocol (times, causes, port names) does not change.
+
+Each item is a roadmap step (`roadmap.md` E5–E11).
 
 ## 9 Checks
 
