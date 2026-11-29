@@ -1,5 +1,5 @@
 """Replay: recorded tick inputs back into the real node code, outputs checked bit for bit
-(docs/recording.md §3).
+(docs/recording.md §4).
 
 Two forms:
 

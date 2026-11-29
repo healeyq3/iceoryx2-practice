@@ -24,7 +24,7 @@ it (recording must not stall control); a lockstep recorder waits (time is simula
 against this code (larry.config.from_artifact), every channel's schema against
 larry.messages.SCHEMAS. Drift is an error, never a silent misread.
 
-  uv run python -m larry.recording info build/rec.mcap
+  uv run python -m larry.recording info build/rec      # a directory (one run) or files
 """
 
 import argparse
@@ -130,7 +130,8 @@ class Recorder:
             "format": FORMAT, "run_id": run_id, "unit": unit, "mode": mode, "clock": clock,
             "byte_order": sys.byteorder, "nodes": ",".join(names), "config_hash": cfg.hash,
         })  # fmt: skip
-        self._writer.add_metadata("larry.artifact", {"json": json.dumps(cfg.artifact(), sort_keys=True)})
+        # Keys in config order, not sorted: the replayed graph keeps the recorded node order (OQ-28).
+        self._writer.add_metadata("larry.artifact", {"json": json.dumps(cfg.artifact())})
         schemas: dict[str, int] = {}
         self._channels: dict[str, list[tuple[int, str, str, bool]]] = {}  # node -> (channel, direction, port, event)
         for name in names:
