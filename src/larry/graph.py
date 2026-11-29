@@ -1,52 +1,91 @@
 """The graph: which services exist, and which node port connects to which service.
 
-Wiring lives here, in one place, not in the nodes. A node declares port names
-and types (larry.ports); an `Instance` adds the wiring port -> service; a
-`Graph` checks the whole system when it is built, so a wiring mistake fails at
-startup with a clear message instead of as silence at runtime.
+Wiring lives here, in one place, not in the nodes. A node declares port names,
+kinds and types (larry.ports); an `Instance` adds the wiring port -> service;
+a `Graph` checks the whole system when it is built, so a wiring mistake fails
+at startup with a clear message instead of as silence at runtime.
 
 Checks:
 - every port of every instance is wired, and nothing else is;
-- the service exists, and its kind (stream/event) and type match the port;
-- at most one writer per service (portable: ZMQ allows one bind per endpoint);
-- every read service has a writer (catches typos that would read nothing);
+- the service exists, and its kind and type match the port;
+- Stream and State: exactly one writer. Event: one or more writers.
+  Request: exactly one server (RequestIn + ReplyOut on the same service);
+  every client wires RequestOut + ReplyIn to the same service;
+- every read service has a writer;
+- no node reads a service it writes;
 - instance names are unique.
 
-`Graph.replace` swaps one instance for another (sim world or replayer in place
-of a real node). The result is checked like any graph.
+`fanout` answers the conductor's question "this port was written; whose input
+does that trigger?" (larry.sim). It is derived from the wiring only.
 """
 
-import dataclasses
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import Any
+from functools import cached_property
+from typing import Any, final
 
 from larry.message import Message
-from larry.ports import EventIn, EventOut, InPort, OutPort, Port, StreamIn, StreamOut, input_ports, output_ports
 from larry.node import AbstractNode
+from larry.ports import (
+    EventIn,
+    EventOut,
+    InSpec,
+    OutSpec,
+    ReplyIn,
+    ReplyOut,
+    RequestIn,
+    RequestOut,
+    StateIn,
+    StateOut,
+    StreamIn,
+    StreamOut,
+    input_ports,
+    output_ports,
+)
+
+# --- services --------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class Stream:
+@final
+@dataclass(frozen=True, slots=True)
+class StreamService:
     type: type[Message]
 
 
-@dataclass(frozen=True)
-class Event:
+@final
+@dataclass(frozen=True, slots=True)
+class StateService:
+    type: type[Message]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class EventService:
     type: type[IntEnum]
 
 
-type Service = Stream | Event
+@final
+@dataclass(frozen=True, slots=True)
+class RequestService:
+    request: type[Message]
+    reply: type[Message]
+
+
+type Service = StreamService | StateService | EventService | RequestService
 
 
 class GraphError(ValueError):
     pass
 
 
+# --- instances --------------------------------------------------------------------------
+
+
+@final
 @dataclass(frozen=True)
 class Instance:
-    """A node plus its wiring. Ports are resolved: `service` is filled in."""
+    """A node plus its wiring (port name -> service name)."""
 
     node: AbstractNode[Any, Any, Any]
     wiring: Mapping[str, str] = field(default_factory=dict[str, str])
@@ -55,20 +94,48 @@ class Instance:
     def name(self) -> str:
         return self.node.name
 
-    @property
-    def inputs(self) -> dict[str, InPort]:
-        return {n: self._resolve(n, p) for n, p in input_ports(self.node.inputs).items()}
+    @cached_property
+    def inputs(self) -> dict[str, InSpec]:
+        return input_ports(self.node.inputs)
 
-    @property
-    def outputs(self) -> dict[str, OutPort]:
-        return {n: self._resolve(n, p) for n, p in output_ports(self.node.outputs).items()}
+    @cached_property
+    def outputs(self) -> dict[str, OutSpec]:
+        return output_ports(self.node.outputs)
 
-    def _resolve[P: Port](self, port_name: str, port: P) -> P:
-        if port_name not in self.wiring:
-            raise GraphError(f"{self.name}.{port_name}: port is not wired")
-        return dataclasses.replace(port, service=self.wiring[port_name])
+    def service(self, port: str) -> str:
+        if port not in self.wiring:
+            raise GraphError(f"{self.name}.{port}: port is not wired")
+        return self.wiring[port]
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class Target:
+    """An input that a write reaches."""
+
+    instance: str
+    port: str
+    only_requester: bool = False
+    """A reply reaches only the client that sent the request."""
+
+
+def _matches(spec: InSpec | OutSpec, service: Service) -> bool:
+    match spec, service:
+        case (StreamIn() | StreamOut(), StreamService()):
+            return spec.type is service.type
+        case (StateIn() | StateOut(), StateService()):
+            return spec.type is service.type
+        case (EventIn() | EventOut(), EventService()):
+            return spec.type is service.type
+        case (RequestIn() | RequestOut(), RequestService()):
+            return spec.request is service.request and spec.reply is service.reply
+        case (ReplyIn() | ReplyOut(), RequestService()):
+            return spec.type is service.reply
+        case _:
+            return False
+
+
+@final
 @dataclass(frozen=True)
 class Graph:
     services: Mapping[str, Service]
@@ -84,12 +151,31 @@ class Graph:
         raise KeyError(f"no instance {name!r}; have {[i.name for i in self.instances]}")
 
     def replace(self, name: str, by: Instance) -> "Graph":
-        self.instance(name)  # must exist
+        _ = self.instance(name)  # must exist
         return Graph(self.services, tuple(by if i.name == name else i for i in self.instances))
 
     def without(self, names: Iterable[str]) -> "Graph":
         drop = set(names)
         return Graph(self.services, tuple(i for i in self.instances if i.name not in drop))
+
+    @cached_property
+    def fanout(self) -> dict[tuple[str, str], tuple[Target, ...]]:
+        """(writer instance, output port) -> the inputs that the write reaches."""
+        readers: dict[str, list[Target]] = {}
+        for inst in self.instances:
+            for port, spec in inst.inputs.items():
+                readers.setdefault(inst.service(port), []).append(Target(inst.name, port, isinstance(spec, ReplyIn)))
+        out: dict[tuple[str, str], tuple[Target, ...]] = {}
+        for inst in self.instances:
+            for port, spec in inst.outputs.items():
+                service = inst.service(port)
+                reached = readers.get(service, [])
+                if isinstance(spec, RequestOut):
+                    reached = [r for r in reached if isinstance(self.instance(r.instance).inputs[r.port], RequestIn)]
+                elif isinstance(spec, ReplyOut):
+                    reached = [r for r in reached if r.only_requester]
+                out[(inst.name, port)] = tuple(sorted(reached, key=lambda r: (r.instance, r.port)))
+        return out
 
     # --- validation ---
 
@@ -100,33 +186,70 @@ class Graph:
 
         writers: dict[str, list[str]] = {}
         readers: dict[str, list[str]] = {}
+        servers: dict[str, list[str]] = {}
         for inst in self.instances:
-            declared = set(input_ports(inst.node.inputs)) | set(output_ports(inst.node.outputs))
+            declared = set(inst.inputs) | set(inst.outputs)
             if extra := sorted(set(inst.wiring) - declared):
                 raise GraphError(f"{inst.name}: wiring for unknown ports {extra}; ports are {sorted(declared)}")
-            for port_name, port in [*inst.inputs.items(), *inst.outputs.items()]:
-                where = f"{inst.name}.{port_name}"
-                self._check_port(where, port)
-                is_writer = isinstance(port, (StreamOut, EventOut))
-                (writers if is_writer else readers).setdefault(port.service, []).append(where)
+            reads: set[str] = set()
+            writes: set[str] = set()
+            for port, spec in [*inst.inputs.items(), *inst.outputs.items()]:
+                where = f"{inst.name}.{port}"
+                service_name = inst.service(port)
+                service = self.services.get(service_name)
+                if service is None:
+                    raise GraphError(f"{where}: unknown service {service_name!r}; known: {sorted(self.services)}")
+                if not _matches(spec, service):
+                    raise GraphError(f"{where}: {_describe(spec)} does not match service {service_name!r} ({_describe(service)})")
+                match spec:
+                    case RequestIn():
+                        servers.setdefault(service_name, []).append(inst.name)
+                    case StreamOut() | StateOut() | EventOut():
+                        writers.setdefault(service_name, []).append(where)
+                        writes.add(service_name)
+                    case StreamIn() | StateIn() | EventIn():
+                        readers.setdefault(service_name, []).append(where)
+                        reads.add(service_name)
+                    case ReplyOut() | RequestOut() | ReplyIn():
+                        pass
+            self._check_request_pairs(inst)
+            if loops := sorted(reads & writes):
+                raise GraphError(f"{inst.name}: reads services it writes: {loops}")
 
-        for service, ws in writers.items():
-            if len(ws) > 1:
-                raise GraphError(f"service {service!r} has {len(ws)} writers {ws}; at most one is allowed")
-        for service, rs in readers.items():
-            if service not in writers:
-                raise GraphError(f"service {service!r} is read by {rs} but nothing writes it")
+        for service_name, service in self.services.items():
+            ws = writers.get(service_name, [])
+            if isinstance(service, (StreamService, StateService)) and len(ws) > 1:
+                raise GraphError(f"service {service_name!r} has {len(ws)} writers {ws}; a {_describe(service)} has one")
+            if isinstance(service, RequestService) and len(servers.get(service_name, [])) > 1:
+                raise GraphError(f"service {service_name!r} has servers {servers[service_name]}; a request service has one")
+        for service_name, rs in readers.items():
+            if service_name not in writers:
+                raise GraphError(f"service {service_name!r} is read by {rs} but nothing writes it")
+        for inst in self.instances:
+            for port, spec in inst.outputs.items():
+                if isinstance(spec, RequestOut) and inst.service(port) not in servers:
+                    raise GraphError(f"{inst.name}.{port}: no server for service {inst.service(port)!r}")
 
-    def _check_port(self, where: str, port: Port) -> None:
-        service = self.services.get(port.service)
-        if service is None:
-            raise GraphError(f"{where}: unknown service {port.service!r}; known: {sorted(self.services)}")
-        if isinstance(port, (StreamIn, StreamOut)):
-            if not isinstance(service, Stream):
-                raise GraphError(f"{where}: stream port wired to event service {port.service!r}")
-        elif not isinstance(service, Event):
-            raise GraphError(f"{where}: event port wired to stream service {port.service!r}")
-        if port.type is not service.type:
-            raise GraphError(
-                f"{where}: port type {port.type.__name__} != service {port.service!r} type {service.type.__name__}"
-            )
+    @staticmethod
+    def _check_request_pairs(inst: Instance) -> None:
+        """A server has RequestIn + ReplyOut, a client RequestOut + ReplyIn, on one service each."""
+        def services_of(kind: type, ports: Mapping[str, InSpec | OutSpec]) -> list[str]:
+            return sorted(inst.service(p) for p, s in ports.items() if isinstance(s, kind))
+
+        pairs = ((RequestIn, ReplyOut, "server"), (RequestOut, ReplyIn, "client"))
+        for first, second, role in pairs:
+            a = services_of(first, {**inst.inputs, **inst.outputs})
+            b = services_of(second, {**inst.inputs, **inst.outputs})
+            if a != b or len(set(a)) != len(a):
+                raise GraphError(
+                    f"{inst.name}: as a request {role}, each service needs one {first.__name__} and one "
+                    f"{second.__name__}; got {first.__name__} on {a}, {second.__name__} on {b}"
+                )
+
+
+def _describe(x: InSpec | OutSpec | Service) -> str:
+    match x:
+        case RequestIn() | RequestOut() | RequestService():
+            return f"{type(x).__name__}[{x.request.__name__}, {x.reply.__name__}]"
+        case _:
+            return f"{type(x).__name__}[{x.type.__name__}]"

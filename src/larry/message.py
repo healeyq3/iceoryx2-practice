@@ -2,7 +2,7 @@
 from idl/larry.idl into larry.messages (see docs/idl.md)."""
 
 import ctypes
-from typing import Any
+from typing import ClassVar, Self, override
 
 
 class Message(ctypes.Structure):
@@ -10,20 +10,29 @@ class Message(ctypes.Structure):
 
     ctypes structures compare by identity by default. Messages compare by their
     bytes, which is what bit-for-bit replay checks need.
+
+    Generated subclasses (larry.messages) set the class attributes below.
     """
 
+    IDL_NAME: ClassVar[str]
+    SCHEMA_HASH: ClassVar[str]
+    SIZE: ClassVar[int]
+    ALIGN: ClassVar[int]
+
+    @override
     def __eq__(self, other: object) -> bool:
         return type(other) is type(self) and bytes(self) == bytes(other)  # pyright: ignore[reportArgumentType]
 
     __hash__ = None  # pyright: ignore[reportAssignmentType]  # mutable: not hashable
 
+    @override
     def __repr__(self) -> str:
         fields = ", ".join(f"{name}={_show(getattr(self, name))}" for name, *_ in self._fields_)
         return f"{type(self).__name__}({fields})"
 
     __str__ = __repr__
 
-    def copy(self) -> "Message":
+    def copy(self) -> Self:
         """An owned copy (no shared-memory lifetime attached)."""
         return type(self).from_buffer_copy(self)
 
@@ -32,8 +41,7 @@ class Message(ctypes.Structure):
         """The name iceoryx2 uses to match payload types across processes and
         languages (iceoryx2.type_name.get_type_name calls this). Generated
         messages use their IDL scoped name, e.g. "larry::Distance"."""
-        name: Any = getattr(cls, "IDL_NAME", cls.__name__)
-        return str(name)
+        return cls.IDL_NAME
 
 
 def _show(value: object) -> str:

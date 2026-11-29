@@ -23,15 +23,15 @@ import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, get_type_hints
+from typing import Any, cast, get_type_hints
 
-import larry.nodes  # noqa: F401  (importing registers every node kind)
+import larry.nodes  # noqa: F401  # pyright: ignore[reportUnusedImport]  # importing registers every node kind
 from larry import messages
-from larry.graph import Event, Graph, GraphError, Instance, Service, Stream
+from larry.message import Message
+from larry.graph import EventService, Graph, GraphError, Instance, RequestService, Service, StateService, StreamService
 from larry.registry import kinds
 
 ARTIFACT_FORMAT = 1
-TRANSPORTS = ("iceoryx2", "zmq", "memory")
 
 type Table = dict[str, Any]
 
@@ -43,19 +43,29 @@ class ConfigError(ValueError):
 # --- merge ----------------------------------------------------------------------
 
 
-def merge(base: Mapping[str, Any], overlay: Mapping[str, Any]) -> Table:
+def _as_table(value: object) -> Table | None:
+    """A TOML table (TOML keys are always str), or None for any other value."""
+    return cast(Table, value) if isinstance(value, dict) else None
+
+
+def merge(base: Mapping[str, object], overlay: Mapping[str, object]) -> Table:
     """Deep-merge `overlay` over `base` (see module docstring for the rules)."""
     out: Table = copy.deepcopy(dict(base))
     for key, value in overlay.items():
-        if key == "nodes" and isinstance(value, Mapping):
-            nodes: Table = out.setdefault("nodes", {})
-            for name, node in value.items():  # pyright: ignore[reportUnknownVariableType]
-                old: Table = nodes.get(name, {})
-                if isinstance(node, Mapping) and "kind" in node and node["kind"] != old.get("kind"):
+        table, current = _as_table(value), _as_table(out.get(key))
+        if key == "nodes" and table is not None:
+            nodes: Table = current if current is not None else {}
+            for name, node in table.items():
+                node_table, old = _as_table(node), _as_table(nodes.get(name)) or {}
+                if node_table is None:
+                    nodes[name] = copy.deepcopy(node)
+                    continue
+                if "kind" in node_table and node_table["kind"] != old.get("kind"):
                     old = {k: v for k, v in old.items() if k not in ("params", "wiring")}
-                nodes[name] = merge(old, node) if isinstance(node, Mapping) else node  # pyright: ignore[reportUnknownArgumentType]
-        elif isinstance(value, Mapping) and isinstance(out.get(key), Mapping):
-            out[key] = merge(out[key], value)  # pyright: ignore[reportUnknownArgumentType]
+                nodes[name] = merge(old, node_table)
+            out[key] = nodes
+        elif table is not None and current is not None:
+            out[key] = merge(current, table)
         else:
             out[key] = copy.deepcopy(value)
     return out
@@ -77,43 +87,32 @@ def _table(where: str, value: Any) -> Table:
     return value  # pyright: ignore[reportUnknownVariableType]
 
 
-@dataclass(frozen=True)
-class RunConfig:
-    transport: str = "iceoryx2"
-    period_ms: int = 100
-
-    @property
-    def period_ns(self) -> int:
-        return self.period_ms * 1_000_000
-
-
-def _run_config(data: Table) -> RunConfig:
-    run = _table("run", data.get("run", {}))
-    _expect_keys("run", run, {"transport", "period_ms"})
-    cfg = RunConfig(**run)
-    if cfg.transport not in TRANSPORTS:
-        raise ConfigError(f"run.transport: {cfg.transport!r} is not one of {list(TRANSPORTS)}")
-    if not isinstance(cfg.period_ms, int) or isinstance(cfg.period_ms, bool) or cfg.period_ms <= 0:
-        raise ConfigError(f"run.period_ms: must be a positive integer, got {cfg.period_ms!r}")
-    return cfg
+def _message(where: str, name: object) -> type[Message]:
+    if not isinstance(name, str) or name not in messages.REGISTRY:
+        raise ConfigError(f"{where}: unknown message {name!r}; known: {sorted(messages.REGISTRY)}")
+    return messages.REGISTRY[name]
 
 
 def _services(data: Table) -> dict[str, Service]:
+    """[services] name = { stream = T } | { state = T } | { event = E } | { request = Q, reply = R }"""
     out: dict[str, Service] = {}
     for name, spec in _table("services", data.get("services", {})).items():
         where = f"services.{name}"
         spec = _table(where, spec)
-        _expect_keys(where, spec, {"stream", "event"})
-        if len(spec) != 1:
-            raise ConfigError(f"{where}: give exactly one of 'stream' or 'event'")
-        if "stream" in spec:
-            if spec["stream"] not in messages.REGISTRY:
-                raise ConfigError(f"{where}.stream: unknown message {spec['stream']!r}; known: {sorted(messages.REGISTRY)}")
-            out[name] = Stream(messages.REGISTRY[spec["stream"]])
-        else:
-            if spec["event"] not in messages.EVENT_REGISTRY:
-                raise ConfigError(f"{where}.event: unknown event type {spec['event']!r}; known: {sorted(messages.EVENT_REGISTRY)}")
-            out[name] = Event(messages.EVENT_REGISTRY[spec["event"]])
+        _expect_keys(where, spec, {"stream", "state", "event", "request", "reply"})
+        match sorted(spec):
+            case ["stream"]:
+                out[name] = StreamService(_message(f"{where}.stream", spec["stream"]))
+            case ["state"]:
+                out[name] = StateService(_message(f"{where}.state", spec["state"]))
+            case ["event"]:
+                if spec["event"] not in messages.EVENT_REGISTRY:
+                    raise ConfigError(f"{where}.event: unknown enum {spec['event']!r}; known: {sorted(messages.EVENT_REGISTRY)}")
+                out[name] = EventService(messages.EVENT_REGISTRY[spec["event"]])
+            case ["reply", "request"]:
+                out[name] = RequestService(_message(f"{where}.request", spec["request"]), _message(f"{where}.reply", spec["reply"]))
+            case _:
+                raise ConfigError(f"{where}: give one of stream, state, event, or both request and reply; got {sorted(spec)}")
     return out
 
 
@@ -170,7 +169,6 @@ class Resolved:
     """A merged, validated configuration."""
 
     data: Table
-    run: RunConfig
     graph: Graph
     sources: tuple[str, ...]
 
@@ -182,8 +180,14 @@ class Resolved:
         """Schema hash of every message type the services carry (larry.idl)."""
         out: dict[str, str] = {}
         for service in self.graph.services.values():
-            if isinstance(service, Stream):
-                out[service.type.type_name()] = getattr(service.type, "SCHEMA_HASH")
+            match service:
+                case StreamService(type=t) | StateService(type=t):
+                    out[t.type_name()] = t.SCHEMA_HASH
+                case RequestService(request=q, reply=r):
+                    out[q.type_name()] = q.SCHEMA_HASH
+                    out[r.type_name()] = r.SCHEMA_HASH
+                case EventService():
+                    pass
         return dict(sorted(out.items()))
 
     def artifact(self) -> Table:
@@ -197,15 +201,14 @@ class Resolved:
 
 
 def resolve(data: Table, sources: tuple[str, ...] = ()) -> Resolved:
-    _expect_keys("config", data, {"run", "services", "nodes"})
-    run = _run_config(data)
+    _expect_keys("config", data, {"services", "nodes"})
     try:
         graph = Graph(_services(data), _instances(data))
     except GraphError as e:
         raise ConfigError(f"graph: {e}") from e
     except TypeError as e:  # e.g. a node's declared ports are malformed
         raise ConfigError(str(e)) from e
-    return Resolved(data, run, graph, sources)
+    return Resolved(data, graph, sources)
 
 
 def load(base: Path, *overlays: Path, override: Mapping[str, Any] | None = None) -> Resolved:
@@ -250,8 +253,7 @@ def main() -> None:
         resolved = load(args.base, *args.overlay)
     except ConfigError as e:
         sys.exit(f"invalid config: {e}")
-    print(f"ok: {len(resolved.graph.instances)} nodes, {len(resolved.graph.services)} services, "
-          f"transport={resolved.run.transport}, period={resolved.run.period_ms} ms, hash={resolved.hash}")
+    print(f"ok: {len(resolved.graph.instances)} nodes, {len(resolved.graph.services)} services, hash={resolved.hash}")
     for inst in resolved.graph.instances:
         print(f"  {inst.name:20s} {type(inst.node).__name__}")
     if args.output:

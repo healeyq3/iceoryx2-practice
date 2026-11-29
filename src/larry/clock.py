@@ -6,7 +6,9 @@ Decision logic never reads a clock (docs/about-larry.md, R-N-03). Runners get a
 - `MonotonicClock`: real time (CLOCK_MONOTONIC), for normal runs.
 - `ManualClock`: time moves only when told to. Tests and, later, sim/replay.
 - `Shutdown`: owns SIGINT/SIGTERM. Clocks know nothing about signals.
-- `Periodic`: fixed-rate tick schedule with explicit overrun accounting.
+
+Schedules (periods, deadlines, wakeups) are in larry.triggers: they take a time
+and never read a clock themselves.
 """
 
 import abc
@@ -14,7 +16,7 @@ import os
 import select
 import signal
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from types import FrameType
 from typing import final, override
 
@@ -83,6 +85,10 @@ class Shutdown:
     def requested(self) -> bool:
         return self._requested
 
+    def fileno(self) -> int:
+        """Readable when shutdown is requested (attach it to a WaitSet or select)."""
+        return self._r
+
     def wait(self, timeout_s: float) -> bool:
         """Sleep up to `timeout_s` seconds. Return True if shutdown was requested."""
         if self._requested:
@@ -90,8 +96,7 @@ class Shutdown:
         ready, _, _ = select.select([self._r], [], [], max(timeout_s, 0.0))
         return bool(ready) or self._requested
 
-    def _on_signal(self, signum: int, frame: FrameType | None) -> None:
-        del signum, frame
+    def _on_signal(self, _signum: int, _frame: FrameType | None, /) -> None:
         self.request()
 
 
@@ -144,50 +149,3 @@ class ManualClock(AbstractClock):
 
     def advance(self, dt: Duration) -> None:
         self.t += dt
-
-
-@final
-@dataclass(slots=True)
-class Periodic:
-    """Fixed-rate schedule: tick k is due at `start + k * period`.
-
-    Deadlines come from the schedule, not from "now + period", so work time
-    never shifts later ticks (no drift).
-
-    Overrun policy (a real system wants to know when it misses deadlines):
-    - late by less than one period: run the tick at once, count it in `late`;
-    - late by a whole period or more: skip those ticks (no catch-up burst),
-      count them in `missed`, then run the newest one at once.
-    The returned tick time is always the *scheduled* time, never "now".
-    """
-
-    clock: AbstractClock
-    period: Duration
-    start: Time = field(default=-1)
-    k: int = 0
-    late: int = 0
-    missed: int = 0
-
-    def __post_init__(self) -> None:
-        if self.period <= 0:
-            raise ValueError("period must be positive")
-        if self.start < 0:
-            self.start = self.clock.now()
-
-    @property
-    def deadline(self) -> Time:
-        """Due time of the current tick k."""
-        return self.start + self.k * self.period
-
-    def wait_next(self) -> Time:
-        """Advance to the next tick, sleep until it is due, and return its time."""
-        self.k += 1
-        now = self.clock.now()
-        if now > self.deadline:
-            skipped = (now - self.deadline) // self.period
-            self.k += skipped
-            self.missed += skipped
-            self.late += 1
-            return self.deadline
-        self.clock.sleep_until(self.deadline)
-        return self.deadline

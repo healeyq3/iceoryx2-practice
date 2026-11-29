@@ -18,10 +18,18 @@ module-name = "larry"
 
 [dependency-groups]
 dev = [
+    "basedpyright>=1.40.2",
     "pytest>=9.2.0",
 ]
 
 [tool.basedpyright]
+# Our code only; typings/ holds generated stubs (checked against iceoryx2 by tests/test_stubs_fresh.py).
+include = ["src", "tests", "scripts", "examples"]
+# Typing is enforced: strict mode, 0 errors and 0 warnings (tests/test_types.py).
+# Strict = no unknown types and no missing annotations. Any stays allowed where
+# data really is untyped (TOML, JSON), but it must be written down explicitly.
+typeCheckingMode = "strict"
+reportImplicitOverride = "error"
 # The examples are scripts run from their own directory (`python examples/iox2/01_...py`),
 # so `from _launch import launch` resolves there, as it does at runtime.
 executionEnvironments = [{ root = "examples/iox2", extraPaths = ["examples/iox2"] }]

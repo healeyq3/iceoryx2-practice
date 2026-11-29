@@ -1,30 +1,26 @@
 """The abstract/final pattern holds for every interface implementation."""
 
-
-import iceoryx2 as iox2
 import pytest
 
 from larry.abstract import Module
 from larry.clock import AbstractClock, ManualClock, MonotonicClock
-from larry.messages import Distance, DistanceEvent
-from larry.ports import (
+from larry.messages import CommandVerdict, Distance, OperatorCommand
+from larry.transport import (
+    AbstractClient,
     AbstractEventReader,
     AbstractEventWriter,
+    AbstractServer,
+    AbstractStateReader,
+    AbstractStateWriter,
     AbstractStreamReader,
     AbstractStreamWriter,
     AbstractTransport,
-    EventIn,
-    EventOut,
-    StreamIn,
-    StreamOut,
 )
-from larry.transports.iox import IoxTransport
 from larry.transports.memory import Bus
-from larry.transports.zeromq import Network
 
 
 def transports() -> list[AbstractTransport]:
-    return [Bus().transport("t"), IoxTransport("abstract_probe", iox2.ServiceType.Local), Network().transport("t")]
+    return [Bus().transport("t")]
 
 
 def implementations() -> list[tuple[object, type]]:
@@ -32,10 +28,14 @@ def implementations() -> list[tuple[object, type]]:
     for i, tr in enumerate(transports()):
         out += [
             (tr, AbstractTransport),
-            (tr.stream_reader(StreamIn(Distance, service=f"a{i}")), AbstractStreamReader),
-            (tr.stream_writer(StreamOut(Distance, service=f"a{i}")), AbstractStreamWriter),
-            (tr.event_reader(EventIn(DistanceEvent, service=f"e{i}")), AbstractEventReader),
-            (tr.event_writer(EventOut(DistanceEvent, service=f"e{i}")), AbstractEventWriter),
+            (tr.stream_reader(f"s{i}", Distance, 4), AbstractStreamReader),
+            (tr.stream_writer(f"s{i}", Distance), AbstractStreamWriter),
+            (tr.state_reader(f"v{i}", Distance), AbstractStateReader),
+            (tr.state_writer(f"v{i}", Distance), AbstractStateWriter),
+            (tr.event_reader(f"e{i}"), AbstractEventReader),
+            (tr.event_writer(f"e{i}"), AbstractEventWriter),
+            (tr.server(f"r{i}", OperatorCommand, CommandVerdict), AbstractServer),
+            (tr.client(f"r{i}", OperatorCommand, CommandVerdict), AbstractClient),
         ]
     return out
 
@@ -45,12 +45,10 @@ def test_implementation_is_final_slotted_and_nominal(obj: object, interface: typ
     cls = type(obj)
     assert isinstance(obj, interface) and isinstance(obj, Module)  # nominal: declared, not just shaped
     assert getattr(cls, "__final__", False), f"{cls.__qualname__} is not @final"
-    assert not hasattr(obj, "__dict__"), f"{cls.__qualname__} has no __slots__"
+    assert "__dict__" not in dir(obj), f"{cls.__qualname__} has no __slots__"
 
 
 def test_interfaces_cannot_be_instantiated() -> None:
-    for interface in (AbstractClock, AbstractTransport, AbstractStreamReader, AbstractEventWriter):
+    for interface in (AbstractClock, AbstractTransport, AbstractStreamReader, AbstractEventWriter, AbstractServer):
         with pytest.raises(TypeError, match="abstract"):
-            interface()  # pyright: ignore[reportAbstractUsage]
-
-
+            _ = interface()  # pyright: ignore[reportAbstractUsage]

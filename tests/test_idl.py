@@ -69,7 +69,8 @@ def test_layout_matches_ctypes_for_tricky_struct() -> None:
     out = ns["Out"]
     assert isinstance(out, type)
     assert ctypes.sizeof(out) == layouts(module)["Out"].size
-    assert {n: getattr(out, n).offset for n, *_ in out._fields_} == dict(layouts(module)["Out"].offsets)  # pyright: ignore[reportAttributeAccessIssue]
+    fields: list[tuple[str, object]] = getattr(out, "_fields_")
+    assert {n: getattr(out, n).offset for n, _ in fields} == dict(layouts(module)["Out"].offsets)
 
 
 # --- enums ------------------------------------------------------------------------

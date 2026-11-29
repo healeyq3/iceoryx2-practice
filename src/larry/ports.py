@@ -1,157 +1,280 @@
-"""Ports: what a node needs from messaging, independent of any transport.
+"""Ports: what a node exchanges (data flow), independent of any transport.
 
-A node declares its ports as `Annotated` fields on its Inputs/Outputs
-dataclasses. The field name is the port name. One declaration gives both the
-Python type (for the step function) and the port spec (for the runner):
+A node declares its ports as `Annotated` fields on its Inputs and Outputs
+dataclasses. The field name is the port name. The annotation gives both the
+Python type the step function sees and the port spec the runner needs:
 
-    @dataclass(frozen=True)
+    @final
+    @dataclass(frozen=True, slots=True)
     class Inputs:
         distance: Annotated[tuple[Distance, ...], StreamIn(Distance, depth=3)]
-        alarms: Annotated[tuple[DistanceEvent, ...], EventIn(DistanceEvent)]
+        mission: Annotated[Latest[Mission], StateIn(Mission)]
 
-Nodes do not name services. The graph (larry.graph) maps each port to a
-service and fills in `service` before a transport sees the port.
+Four kinds (docs/architecture.md §2). "Since its last step" means: written at
+an earlier instant, or earlier in the same instant (an earlier wave), and not
+yet seen by this node.
 
-Semantics (every transport must provide exactly these):
-- Stream: typed messages, delivered in order. A reader gets every message sent
-  since its last read, up to `depth`; beyond that the oldest are dropped.
-  Readers get owned copies, so nothing depends on transport buffer lifetimes.
-- Event: "id happened at least once since the last read". Repeats collapse to
-  one, and ids come back sorted. (This matches iceoryx2 events, which carry a
-  count, not a queue.) Ids are typed: each event service carries one IntEnum,
-  as each stream carries one payload type.
-- No history: a reader that joins late sees only messages sent after it joined.
+| Kind    | Input spec -> field type                       | Output spec -> field type              |
+|---------|------------------------------------------------|----------------------------------------|
+| Stream  | StreamIn[T]      -> tuple[T, ...]              | StreamOut[T]     -> tuple[T, ...]      |
+| State   | StateIn[T]       -> Latest[T]                  | StateOut[T]      -> T | None           |
+| Event   | EventIn[E]       -> frozenset[E]               | EventOut[E]      -> frozenset[E]       |
+| Request | server: RequestIn[Q, R] -> tuple[Incoming[Q], ...] | server: ReplyOut[R] -> tuple[Reply[R], ...] |
+|         | client: ReplyIn[R] -> tuple[Response[R], ...]  | client: RequestOut[Q] -> tuple[Outgoing[Q], ...] |
 
-Request-response and shared state (blackboard) come later, when a node needs them.
+And one output that is not a port: `WakeAt() -> Time | None`, the node's
+request to be woken (larry.triggers).
+
+Semantics every transport provides:
+- Stream: every message, in order. A reader gets the messages written since
+  its last step, at most `depth` (the oldest are dropped). One writer.
+- State: the latest value and its write time; `changed` if written since the
+  reader's last step. A late reader sees the value at once. One writer.
+- Event: the set of ids written since the reader's last step. Repeats
+  collapse; there is no order and no payload. Any number of writers.
+- Request: a client sends requests; the one server answers each request in
+  the step that receives it; the reply goes to that client only.
+
+Nodes never name services: the graph (larry.graph) wires ports to services.
 """
 
-import abc
 import dataclasses
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Annotated, Any, get_args, get_origin, get_type_hints
+from typing import Annotated, Any, Final, final, get_args, get_origin, get_type_hints
 
-from larry.abstract import Module
+from larry.clock import Time
 from larry.message import Message
 
-MAX_DEPTH = 64  # upper bound on StreamIn.depth (transports size buffers with it)
+MAX_DEPTH: Final = 64
+"""Upper bound on StreamIn.depth (transports size their buffers with it)."""
 
 
-# `service` is empty in a node's declaration; larry.graph fills it in.
+# --- values a node sees ------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@final
+@dataclass(frozen=True, slots=True)
+class Latest[T]:
+    """A State input: the latest value, or None if it was never written."""
+
+    value: T | None
+    t: Time | None
+    """Write time of `value` (None: never written)."""
+    changed: bool
+    """True if written since this node's previous step."""
+
+
+@final
+@dataclass(frozen=True, slots=True, order=True)
+class RequestId:
+    """Which request a reply answers. Deterministic: the client's name and its sequence number."""
+
+    client: str
+    seq: int
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Incoming[Q]:
+    """A request, as the server sees it."""
+
+    id: RequestId
+    request: Q
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Reply[R]:
+    """The server's answer to one request."""
+
+    to: RequestId
+    response: R
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Outgoing[Q]:
+    """A request, as the client sends it. `seq` must increase from one request to the next."""
+
+    seq: int
+    request: Q
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Response[R]:
+    """A reply, as the client sees it: `seq` is the request's."""
+
+    seq: int
+    response: R
+
+
+# --- port specs ------------------------------------------------------------------------
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class StreamIn[T: Message]:
     type: type[T]
     depth: int = 8
-    service: str = ""
 
     def __post_init__(self) -> None:
         if not 1 <= self.depth <= MAX_DEPTH:
-            raise ValueError(f"depth must be in [1, {MAX_DEPTH}]")
+            raise ValueError(f"depth must be in [1, {MAX_DEPTH}], got {self.depth}")
 
 
-@dataclass(frozen=True)
+@final
+@dataclass(frozen=True, slots=True)
 class StreamOut[T: Message]:
     type: type[T]
-    service: str = ""
 
 
-@dataclass(frozen=True)
+@final
+@dataclass(frozen=True, slots=True)
+class StateIn[T: Message]:
+    type: type[T]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class StateOut[T: Message]:
+    type: type[T]
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class EventIn[E: IntEnum]:
     type: type[E]
-    service: str = ""
 
 
-@dataclass(frozen=True)
+@final
+@dataclass(frozen=True, slots=True)
 class EventOut[E: IntEnum]:
     type: type[E]
-    service: str = ""
 
 
-type InPort = StreamIn[Any] | EventIn[Any]
-type OutPort = StreamOut[Any] | EventOut[Any]
-type Port = InPort | OutPort
-_IN_PORTS = (StreamIn, EventIn)
-_OUT_PORTS = (StreamOut, EventOut)
+@final
+@dataclass(frozen=True, slots=True)
+class RequestIn[Q: Message, R: Message]:
+    """Server side: the requests. Pair it with a ReplyOut on the same service."""
+
+    request: type[Q]
+    reply: type[R]
 
 
-# --- transport-side interfaces ------------------------------------------------
+@final
+@dataclass(frozen=True, slots=True)
+class ReplyOut[R: Message]:
+    """Server side: the replies."""
+
+    type: type[R]
 
 
-# Abstract/final pattern (larry.abstract): each transport provides @final
-# implementations of these. Only the abstract methods are overridden.
+@final
+@dataclass(frozen=True, slots=True)
+class RequestOut[Q: Message, R: Message]:
+    """Client side: the requests. Pair it with a ReplyIn on the same service."""
+
+    request: type[Q]
+    reply: type[R]
 
 
-class AbstractStreamReader[T: Message](Module, abc.ABC):
-    __slots__ = ()
+@final
+@dataclass(frozen=True, slots=True)
+class ReplyIn[R: Message]:
+    """Client side: the replies to this client's requests."""
 
-    @abc.abstractmethod
-    def take(self) -> tuple[T, ...]:
-        """All messages since the last take (oldest first), as owned copies."""
-
-
-class AbstractStreamWriter[T: Message](Module, abc.ABC):
-    __slots__ = ()
-
-    @abc.abstractmethod
-    def write(self, msg: T) -> None: ...
+    type: type[R]
 
 
-class AbstractEventReader(Module, abc.ABC):
-    __slots__ = ()
-
-    @abc.abstractmethod
-    def take(self) -> tuple[int, ...]:
-        """Distinct event ids signalled since the last take, sorted."""
+@final
+@dataclass(frozen=True, slots=True)
+class WakeAt:
+    """Not a port: the output field holds the time the node wants to be woken (or None)."""
 
 
-class AbstractEventWriter(Module, abc.ABC):
-    __slots__ = ()
+type InSpec = StreamIn[Any] | StateIn[Any] | EventIn[Any] | RequestIn[Any, Any] | ReplyIn[Any]
+type OutSpec = StreamOut[Any] | StateOut[Any] | EventOut[Any] | ReplyOut[Any] | RequestOut[Any, Any]
 
-    @abc.abstractmethod
-    def write(self, event_id: int) -> None: ...
+_IN_SPECS = (StreamIn, StateIn, EventIn, RequestIn, ReplyIn)
+_OUT_SPECS = (StreamOut, StateOut, EventOut, ReplyOut, RequestOut, WakeAt)
 
-
-class AbstractTransport(Module, abc.ABC):
-    """One node's connection to the messaging system."""
-
-    __slots__ = ()
-
-    @abc.abstractmethod
-    def stream_reader[T: Message](self, port: StreamIn[T]) -> AbstractStreamReader[T]: ...
-
-    @abc.abstractmethod
-    def stream_writer[T: Message](self, port: StreamOut[T]) -> AbstractStreamWriter[T]: ...
-
-    @abc.abstractmethod
-    def event_reader(self, port: EventIn[Any]) -> AbstractEventReader: ...
-
-    @abc.abstractmethod
-    def event_writer(self, port: EventOut[Any]) -> AbstractEventWriter: ...
+# The field type each spec requires (checked when a node class is defined).
+_SHAPE: dict[type, object] = {
+    StreamIn: tuple,
+    StreamOut: tuple,
+    StateIn: Latest,
+    StateOut: "optional",
+    EventIn: frozenset,
+    EventOut: frozenset,
+    RequestIn: tuple,
+    ReplyOut: tuple,
+    RequestOut: tuple,
+    ReplyIn: tuple,
+    WakeAt: "optional",
+}
 
 
-# --- reading port declarations off a dataclass -----------------------------------
+# --- reading declarations off a dataclass --------------------------------------------
 
 
-def ports_of(cls: type, kinds: tuple[type, ...]) -> dict[str, Any]:
-    """Map field name -> port spec, from `Annotated[..., <port>]` fields of `cls`."""
+@final
+@dataclass(frozen=True, slots=True)
+class Declared:
+    """The ports of one Inputs or Outputs dataclass."""
+
+    ports: dict[str, InSpec | OutSpec]
+    wake_at: str | None
+    """The name of the WakeAt field, if any (outputs only)."""
+
+
+def _declared(cls: type[object], kinds: tuple[type[object], ...]) -> Declared:
     if not dataclasses.is_dataclass(cls):
         raise TypeError(f"{cls.__name__} must be a dataclass")
     hints = get_type_hints(cls, include_extras=True)
-    ports: dict[str, Any] = {}
+    ports: dict[str, InSpec | OutSpec] = {}
+    wake_at: str | None = None
     for f in dataclasses.fields(cls):
-        hint = hints[f.name]
-        specs = [m for m in get_args(hint)[1:] if isinstance(m, kinds)] if get_origin(hint) is Annotated else []
+        hint: object = hints[f.name]
+        if get_origin(hint) is not Annotated:
+            raise TypeError(f"{cls.__name__}.{f.name}: needs a port annotation, e.g. Annotated[..., StreamIn(T)]")
+        base, *extras = get_args(hint)
+        specs: list[object] = [m for m in extras if isinstance(m, kinds)]
         if len(specs) != 1:
-            raise TypeError(f"{cls.__name__}.{f.name}: needs exactly one port annotation of {kinds}")
-        ports[f.name] = specs[0]
-    return ports
+            raise TypeError(f"{cls.__name__}.{f.name}: needs exactly one port annotation of {[k.__name__ for k in kinds]}")
+        spec = specs[0]
+        _check_shape(f"{cls.__name__}.{f.name}", base, spec)
+        if isinstance(spec, WakeAt):
+            if wake_at is not None:
+                raise TypeError(f"{cls.__name__}: at most one WakeAt field")
+            wake_at = f.name
+        else:
+            ports[f.name] = spec  # pyright: ignore[reportArgumentType]  # filtered by `kinds` above
+    return Declared(ports, wake_at)
 
 
-def input_ports(cls: type) -> dict[str, InPort]:
-    return ports_of(cls, _IN_PORTS)
+def _check_shape(where: str, base: object, spec: object) -> None:
+    want = _SHAPE[type(spec)]
+    origin = get_origin(base)
+    if want == "optional":
+        ok = type(None) in get_args(base)
+    else:
+        ok = origin is want or base is want
+    if not ok:
+        raise TypeError(f"{where}: {type(spec).__name__} needs a field of type {want if want != 'optional' else 'X | None'}, got {base}")
 
 
-def output_ports(cls: type) -> dict[str, OutPort]:
-    return ports_of(cls, _OUT_PORTS)
+def input_ports(cls: type[object]) -> dict[str, InSpec]:
+    """Field name -> input spec, from a node's Inputs dataclass."""
+    return {name: spec for name, spec in _declared(cls, _IN_SPECS).ports.items() if isinstance(spec, _IN_SPECS)}
+
+
+def output_ports(cls: type[object]) -> dict[str, OutSpec]:
+    """Field name -> output spec, from a node's Outputs dataclass (WakeAt excluded)."""
+    return {name: spec for name, spec in _declared(cls, _OUT_SPECS).ports.items() if isinstance(spec, _OUT_SPECS[:-1])}
+
+
+def wake_at_field(cls: type[object]) -> str | None:
+    """The name of the Outputs field marked WakeAt(), if any."""
+    return _declared(cls, _OUT_SPECS).wake_at

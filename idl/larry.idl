@@ -1,39 +1,180 @@
 // Larry's mission-unit messages: the single definition.
 // Subset of OMG IDL 4.2 (docs/idl.md). Regenerate the Python code with:
 //   uv run python -m larry.idl
+// Frame: local, MAVLink LOCAL_NED without z (x north/forward, y east/right); m, m/s, s.
 module larry {
 
-  // Distance to the nearest obstacle (iceoryx2 book: publish-subscribe page).
+  // Shared by every message.
+  // stamp_ns: the time the data is valid for, on the source's clock (ns).
+  // A measurement: when it was sampled. An estimate: the time of the data it
+  // came from. A command: the time of the step that issued it.
+  struct Header {
+    int64 stamp_ns;
+  };
+
+  // --- sensor-pipeline outputs (in sim: from the sim world) ---
+
+  // Distance to the nearest obstacle ahead (+x). inf: nothing in range.
   struct Distance {
-    double distance_in_meters;
-    float some_other_property;
+    Header header;
+    double distance_m;
   };
 
-  // A goal position (iceoryx2 book: request-response page).
-  struct Position {
+  // Battery state of charge.
+  struct Battery {
+    Header header;
+    float charge;  // 0 (empty) to 1 (full)
+  };
+
+  // Larry's state, estimated by the control unit (GPS + IMU).
+  struct VehicleState {
+    Header header;
     float position[2];
+    float velocity[2];
   };
 
-  // Larry's state, streamed back while driving (iceoryx2 book: request-response page).
-  struct State {
-    float position[2];
-    float speed[2];  // NOTE(quill): hmm..mean velocity?
-  };
+  // --- safety and perception ---
 
-  // Emergency brake request from the mission unit to the control unit (R-F-04).
+  // Emergency brake request, mission unit -> control unit (R-F-04).
   struct BrakeCommand {
+    Header header;
     boolean engaged;
-    double distance_in_meters;  // the reading that triggered it
+    double distance_m;  // the reading that triggered it (NaN: no reading in time)
   };
 
-  // Events on the distance sensor's event service (event-driven-communication page).
-  enum DistanceEvent {
-    @value(5) OBSTACLE_TOO_CLOSE
+  // The fused obstacle picture: the nearest obstacle ahead from all fresh sources.
+  struct Obstacle {
+    Header header;  // the sample time of the oldest sample used
+    double distance_m;  // inf: nothing in range; NaN: no fresh source
+    uint8 sources;  // bit 0: ultrasonic, bit 1: lidar
   };
 
-  // Events on "system_health_events" (event page).
-  enum HealthEvent {
-    @value(0) WALL_WAS_HIT,
-    @value(1) BATTERY_IS_LOW
+  // Things that happened, raised by any node (an Event service, many writers).
+  enum Alarm {
+    @value(1) OBSTACLE_TOO_CLOSE,
+    @value(2) BATTERY_LOW
+  };
+
+  // --- mission ---
+
+  // Mission phases (about-larry.md §2).
+  enum Phase {
+    IDLE_AT_BASE,
+    READY,
+    LEAVE_BASE,
+    DRIVE_TO_TASK,
+    PARK_AND_UNLOAD,
+    RETURN_TO_BASE,
+    CONTROLLED_STOP
+  };
+
+  // What the control unit does. FOLLOW_GUIDANCE: the mission unit has guidance authority.
+  enum Maneuver {
+    HOLD,
+    FOLLOW_GUIDANCE,
+    LEAVE_BASE,
+    PARK
+  };
+
+  // Bits of Mission.health. Values are LARRY_HEALTH values (larry_mavlink.xml).
+  enum HealthFlag {
+    @value(1) OBSTACLE_TOO_CLOSE,
+    @value(2) BRAKE_ENGAGED,
+    @value(4) CONTROL_UNIT_LINK_LOST,
+    @value(8) BATTERY_LOW,
+    @value(16) OPERATOR_LINK_LOST
+  };
+
+  // The state machine's state (a State service).
+  struct Mission {
+    Header header;
+    Phase phase;
+    boolean has_goal;
+    float goal[2];  // where the mission unit drives in this phase (task or base)
+    uint8 health;  // HealthFlag bits
+    float progress;  // task progress in [0, 1] while driving to the task; else NaN
+  };
+
+  // Authority handover, mission unit -> control unit (a State service).
+  struct ManeuverRequest {
+    Header header;
+    Maneuver maneuver;
+  };
+
+  // Control unit -> mission unit: the maneuver it executes (this acknowledges a request).
+  struct ControlUnitStatus {
+    Header header;
+    Maneuver maneuver;
+    boolean done;  // LEAVE_BASE, PARK: the maneuver is complete
+  };
+
+  // A link's health, from its bridge (a State service per link).
+  struct LinkStatus {
+    Header header;
+    boolean connected;  // a heartbeat came within the timeout
+  };
+
+  // The planner's path: a straight line (about-larry.md §8).
+  struct Path {
+    Header header;
+    boolean valid;
+    float start[2];
+    float goal[2];
+  };
+
+  // Guidance, mission unit -> control unit (R-F-03): a velocity setpoint.
+  struct Guidance {
+    Header header;
+    float velocity[2];
+  };
+
+  // --- operator ---
+
+  enum OperatorCommandKind {
+    START_UP,
+    LEAVE_BASE,
+    TASK,
+    ABORT,
+    RETURN_TO_BASE,
+    UNLOAD_DONE,
+    CLEAR_FAULT
+  };
+
+  // An operator command (R-F-06): the request of the "commands" request service.
+  struct OperatorCommand {
+    Header header;  // when the bridge received it
+    uint32 command_id;
+    OperatorCommandKind kind;
+    float target[2];  // TASK: the task location; else zero
+  };
+
+  // The state machine's verdict on one command. Values are MAV_RESULT values.
+  enum CommandResult {
+    @value(0) ACCEPTED,
+    @value(1) TEMPORARILY_REJECTED,
+    @value(2) DENIED
+  };
+
+  // The reply of the "commands" request service.
+  struct CommandVerdict {
+    Header header;
+    uint32 command_id;
+    CommandResult result;
+  };
+
+  // --- links and the simulated world ---
+
+  // One MAVLink v2 frame (docs/bridges.md). data[0:length] is the frame.
+  struct MavlinkFrame {
+    Header header;
+    uint16 length;
+    octet data[280];  // MAVLink v2 maximum frame size, signed
+  };
+
+  // What the control unit applies to the vehicle: a commanded acceleration.
+  // Between the control unit and the vehicle (the sim world); never on a mission-unit service.
+  struct Actuation {
+    Header header;
+    float acceleration[2];
   };
 };

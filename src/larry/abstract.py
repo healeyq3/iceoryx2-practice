@@ -12,10 +12,11 @@ defines its own `__init__`.)
 """
 
 import abc
-from typing import Any
+from typing import Any, override
 
 
 class CheckInitMeta(abc.ABCMeta):
+    @override
     def __call__(cls, *args: Any, **kwargs: Any) -> Any:
         instance = super().__call__(*args, **kwargs)
         for klass in type(instance).__mro__:

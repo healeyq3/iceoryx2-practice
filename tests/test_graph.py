@@ -1,139 +1,106 @@
-"""Step 3b: the graph catches wiring mistakes at construction time."""
+"""Graph checks and fan-out (larry.graph), and port declaration checks (larry.ports)."""
 
 from dataclasses import dataclass
 from typing import Annotated, final, override
 
 import pytest
+from toys import AlarmLog, Brake, Client, Nothing, Phases, Raiser, Sensor, Server, Watch, WatchIn
 
-from pathlib import Path
-
-from larry.config import load
-from larry.clock import ManualClock, Time
-from larry.graph import Event, Graph, GraphError, Instance, Stream
-from larry.messages import BrakeCommand, Distance, DistanceEvent, HealthEvent, Position
-from larry.nodes.emergency_brake import EmergencyBrake
+from larry.graph import EventService, Graph, GraphError, Instance, RequestService, StateService, StreamService, Target
+from larry.messages import Alarm, BrakeCommand, CommandVerdict, Distance, Mission, OperatorCommand
 from larry.node import AbstractNode
-from larry.nodes import ultrasonic_sensor as sensor
-from larry.nodes.ultrasonic_sensor import UltrasonicSensor
-from larry.ports import StreamOut
-from larry.runtime import TickRecord, run_lockstep
-from larry.transports.memory import Bus
+from larry.ports import StateIn, StreamIn, input_ports
+from larry.triggers import Activation, OnWrite, Triggers
 
-BASE = Path(__file__).resolve().parents[1] / "configs" / "larry.toml"
-SYSTEM = load(BASE).graph
-SENSOR = {"distance": "distance_to_obstacle", "alarms": "distance_alarms"}
-BRAKE = {**SENSOR, "brake": "emergency_brake"}
+BRAKE = {"distance": "distance", "brake": "brake", "alarms": "alarms"}
+SERVICES = {"distance": StreamService(Distance), "brake": StreamService(BrakeCommand), "alarms": EventService(Alarm)}
 
 
-def build(services: dict[str, Stream | Event] | None = None, *instances: Instance) -> Graph:
-    return Graph(services if services is not None else dict(SYSTEM.services), instances)
+def test_fanout_follows_the_wiring() -> None:
+    g = Graph(SERVICES, (Instance(Sensor(), {"distance": "distance"}), Instance(Brake(), BRAKE), Instance(AlarmLog(), {"alarms": "alarms"})))
+    assert g.fanout[("sensor", "distance")] == (Target("brake", "distance"),)
+    assert g.fanout[("brake", "alarms")] == (Target("alarm_log", "alarms"),)
+    assert g.fanout[("brake", "brake")] == ()
 
 
-def test_system_graph_is_valid() -> None:
-    g = SYSTEM
-    assert [i.name for i in g.instances] == ["ultrasonic_sensor", "emergency_brake"]
-    assert g.instance("emergency_brake").inputs["distance"].service == "distance_to_obstacle"
+def test_replies_reach_only_requesters_and_requests_only_the_server() -> None:
+    w = {"commands": "c", "verdicts": "c"}
+    g = Graph({"c": RequestService(OperatorCommand, CommandVerdict)}, (Instance(Client(), w), Instance(Server(), w)))
+    assert g.fanout[("client", "commands")] == (Target("server", "commands"),)
+    assert g.fanout[("server", "verdicts")] == (Target("client", "verdicts", only_requester=True),)
 
 
-def test_unwired_port() -> None:
-    with pytest.raises(GraphError, match=r"ultrasonic_sensor\.alarms: port is not wired"):
-        build(None, Instance(UltrasonicSensor(), {"distance": "distance_to_obstacle"}))
+@pytest.mark.parametrize(
+    "instances,match",
+    [
+        ((Instance(Brake(), BRAKE),), "nothing writes it"),
+        ((Instance(Sensor(), {"distance": "distance"}), Instance(Sensor(name="s2"), {"distance": "distance"})), "2 writers"),
+        ((Instance(Sensor(), {}),), "not wired"),
+        ((Instance(Sensor(), {"distance": "nope"}),), "unknown service"),
+        ((Instance(Sensor(), {"distance": "brake"}),), "does not match"),
+        ((Instance(Sensor(), {"distance": "distance", "extra": "x"}),), "unknown ports"),
+        ((Instance(Sensor(), {"distance": "distance"}), Instance(Sensor(), {"distance": "distance"})), "duplicate"),
+    ],
+)
+def test_wiring_errors(instances: tuple[Instance, ...], match: str) -> None:
+    with pytest.raises(GraphError, match=match):
+        _ = Graph(SERVICES, instances)
 
 
-def test_wiring_for_unknown_port() -> None:
-    with pytest.raises(GraphError, match=r"unknown ports \['speed'\]"):
-        build(None, Instance(UltrasonicSensor(), {**SENSOR, "speed": "distance_to_obstacle"}))
+def test_state_has_one_writer_events_many() -> None:
+    m = {"mission": StateService(Mission)}
+    with pytest.raises(GraphError, match="2 writers"):
+        _ = Graph(m, (Instance(Phases(), {"mission": "mission"}), Instance(Phases(name="p2"), {"mission": "mission"})))
+    _ = Graph({"alarms": EventService(Alarm)}, (Instance(Raiser(name="a"), {"alarms": "alarms"}), Instance(Raiser(name="b"), {"alarms": "alarms"})))
+    _ = Graph(m, (Instance(Phases(), {"mission": "mission"}), Instance(Watch(), {"mission": "mission"})))
 
 
-def test_unknown_service_typo() -> None:
-    with pytest.raises(GraphError, match="unknown service 'distance_to_obstacel'"):
-        build(None, Instance(UltrasonicSensor(), {**SENSOR, "distance": "distance_to_obstacel"}))
+def test_request_ports_pair_on_one_service() -> None:
+    services = {"c": RequestService(OperatorCommand, CommandVerdict), "d": RequestService(OperatorCommand, CommandVerdict)}
+    with pytest.raises(GraphError, match="as a request client"):
+        _ = Graph(services, (Instance(Client(), {"commands": "c", "verdicts": "d"}), Instance(Server(), {"commands": "c", "verdicts": "c"})))
+    with pytest.raises(GraphError, match="no server"):
+        _ = Graph(services, (Instance(Client(), {"commands": "c", "verdicts": "c"}),))
 
 
-def test_stream_port_on_event_service() -> None:
-    with pytest.raises(GraphError, match="stream port wired to event service"):
-        build(None, Instance(UltrasonicSensor(), {**SENSOR, "distance": "distance_alarms"}))
+def test_port_fields_must_have_the_right_shape() -> None:
+    @final
+    @dataclass(frozen=True)
+    class Bad:
+        mission: Annotated[Mission, StateIn(Mission)]  # should be Latest[Mission]
+
+    with pytest.raises(TypeError, match="needs a field of type"):
+        _ = input_ports(Bad)
+
+    @final
+    @dataclass(frozen=True)
+    class Unannotated:
+        distance: tuple[Distance, ...]
+
+    with pytest.raises(TypeError, match="needs a port annotation"):
+        _ = input_ports(Unannotated)
+
+    with pytest.raises(ValueError, match="depth"):
+        _ = StreamIn(Distance, depth=0)
 
 
-def test_payload_type_mismatch() -> None:
-    services = {**SYSTEM.services, "distance_to_obstacle": Stream(Position)}
-    with pytest.raises(GraphError, match="port type Distance != service 'distance_to_obstacle' type Position"):
-        build(services, Instance(UltrasonicSensor(), SENSOR))
+def test_triggers_must_name_inputs() -> None:
+    @final
+    @dataclass(frozen=True, slots=True)
+    class Typo(AbstractNode[None, WatchIn, Nothing]):
+        name: str = "typo"
 
+        @override
+        def init(self) -> None:
+            return None
 
-def test_event_enum_mismatch() -> None:
-    services = {**SYSTEM.services, "distance_alarms": Event(HealthEvent)}
-    with pytest.raises(GraphError, match="port type DistanceEvent != service 'distance_alarms' type HealthEvent"):
-        build(services, Instance(UltrasonicSensor(), SENSOR))
+        @override
+        def triggers(self) -> Triggers:
+            return (OnWrite("misison"),)
 
+        @override
+        def step(self, state: None, _inputs: WatchIn, _act: Activation, /) -> tuple[None, Nothing]:
+            return state, Nothing()
 
-def test_two_writers() -> None:
-    with pytest.raises(GraphError, match="'distance_to_obstacle' has 2 writers"):
-        build(
-            None,
-            Instance(UltrasonicSensor(), SENSOR),
-            Instance(UltrasonicSensor(name="sensor_2"), SENSOR),
-        )
-
-
-def test_reader_without_writer() -> None:
-    with pytest.raises(GraphError, match="read by .* but nothing writes it"):
-        build(None, Instance(EmergencyBrake(), BRAKE))
-
-
-def test_duplicate_names() -> None:
-    with pytest.raises(GraphError, match="duplicate instance names"):
-        build(None, Instance(UltrasonicSensor(), SENSOR), Instance(UltrasonicSensor(), SENSOR))
-
-
-# --- replace: swap a node for an adapter (the sim/replay mechanism) -------------
-
-
-@dataclass(frozen=True)
-class _WrongOutputs:
-    distance: Annotated[tuple[Distance, ...], StreamOut(Distance)] = ()
-    alarms: Annotated[tuple[Distance, ...], StreamOut(Distance)] = ()  # deliberately a stream, not an event
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class WallAtTwoMeters(AbstractNode[None, sensor.Inputs, sensor.Outputs]):
-    """Stand-in for the sensor: a wall that is always 2 m away."""
-
-    name: str = "ultrasonic_sensor"
-
-    @override
-    def init(self) -> None:
-        return None
-
-    @override
-    def step(self, state: None, _inputs: sensor.Inputs, _t: Time, /) -> tuple[None, sensor.Outputs]:
-        return state, sensor.Outputs(distance=(Distance(2.0, 0.0),), alarms=(DistanceEvent.OBSTACLE_TOO_CLOSE,))
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class WrongKindSensor(AbstractNode[None, sensor.Inputs, _WrongOutputs]):
-    name: str = "ultrasonic_sensor"
-
-    @override
-    def init(self) -> None:
-        return None
-
-    @override
-    def step(self, state: None, _inputs: sensor.Inputs, _t: Time, /) -> tuple[None, _WrongOutputs]:
-        return state, _WrongOutputs()
-
-
-def test_replace_swaps_node_without_touching_others() -> None:
-    g = SYSTEM.replace("ultrasonic_sensor", Instance(WallAtTwoMeters(), SENSOR))
-    bus = Bus()
-    trace: list[TickRecord] = []
-    run_lockstep([(i, bus.transport(i.name)) for i in g.instances], ManualClock(), 10**8, 3, on_tick=trace.append)
-    [brake] = [r.outputs.brake for r in trace if r.node == "emergency_brake" and r.outputs.brake]
-    assert brake == (BrakeCommand(engaged=True, distance_in_meters=2.0),)
-
-
-def test_replacement_is_validated() -> None:
-    with pytest.raises(GraphError, match="stream port wired to event service"):
-        SYSTEM.replace("ultrasonic_sensor", Instance(WrongKindSensor(), SENSOR))
+    with pytest.raises(TypeError, match="unknown input 'misison'"):
+        _ = Typo()

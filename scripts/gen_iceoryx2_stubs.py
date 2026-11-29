@@ -29,8 +29,9 @@ import keyword
 import textwrap
 from pathlib import Path
 from types import ModuleType
+from typing import override
 
-import iceoryx2  # noqa: F401  (importing applies the extension monkeypatches)
+import iceoryx2  # noqa: F401  # pyright: ignore[reportUnusedImport]  # importing applies the extension monkeypatches
 import iceoryx2._iceoryx2 as native
 import iceoryx2.blackboard_extensions as bb_ext
 import iceoryx2.publish_subscribe_extensions as ps_ext
@@ -182,6 +183,7 @@ KNOWN_NAMES = {n for n in dir(native) if not n.startswith("_")} | {
 
 
 class _ReplaceUnknownNames(ast.NodeTransformer):
+    @override
     def visit_Name(self, node: ast.Name) -> ast.Name:
         return node if node.id in KNOWN_NAMES else ast.Name("Any")
 
@@ -195,7 +197,6 @@ def parse_ext_modules() -> tuple[dict[tuple[str, str], list[ast.FunctionDef]], l
     """Map (module_name, func_name) -> FunctionDefs, and collect TypeVar lines."""
     funcs: dict[tuple[str, str], list[ast.FunctionDef]] = {}
     typevars: dict[str, str] = {}
-    global KNOWN_NAMES
     for mod in EXT_MODULES:
         tree = ast.parse(Path(inspect.getfile(mod)).read_text())
         for node in tree.body:
@@ -210,7 +211,7 @@ def parse_ext_modules() -> tuple[dict[tuple[str, str], list[ast.FunctionDef]], l
                 target = node.targets[0]
                 assert isinstance(target, ast.Name)
                 typevars.setdefault(target.id, TYPEVAR_FIXES.get(target.id, ast.unparse(node)))
-                KNOWN_NAMES = KNOWN_NAMES | {target.id}
+                KNOWN_NAMES.add(target.id)
     return funcs, list(typevars.values())
 
 
@@ -292,12 +293,13 @@ def native_return(cls_name: str, attr: str, *, static: bool) -> str:
 
 
 def emit_class(
-    name: str, cls: type, ext_funcs: dict[tuple[str, str], list[ast.FunctionDef]]
+    name: str, cls: type[object], ext_funcs: dict[tuple[str, str], list[ast.FunctionDef]]
 ) -> list[str]:
     header = f"class {name}(Exception):" if issubclass(cls, BaseException) else f"class {name}:"
     body: list[str] = []
     # Sorted: PyO3 class dicts come out in a different order every run.
-    for attr, val in sorted(vars(cls).items()):
+    attrs: dict[str, object] = dict(vars(cls))
+    for attr, val in sorted(attrs.items()):
         if attr.startswith("_") and attr not in KEEP_DUNDERS:
             continue
         if keyword.iskeyword(attr):
@@ -369,7 +371,7 @@ def generate(out_dir: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     generate(parser.parse_args().out_dir)
 
