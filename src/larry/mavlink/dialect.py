@@ -498,8 +498,33 @@ enums["MAV_CMD"][41050].param[4] = """Reserved (default:0)"""
 enums["MAV_CMD"][41050].param[5] = """Reserved (default:0)"""
 enums["MAV_CMD"][41050].param[6] = """Reserved (default:0)"""
 enums["MAV_CMD"][41050].param[7] = """Reserved (default:0)"""
-MAV_CMD_ENUM_END = 41051
-enums["MAV_CMD"][41051] = EnumEntry("MAV_CMD_ENUM_END", """""")
+LARRY_CMD_MANEUVER = 41051
+enums["MAV_CMD"][41051] = EnumEntry("LARRY_CMD_MANEUVER", """Mission unit -> control unit: authority handover (docs/mission.md). The receiver applies a maneuver command only if its ID is newer than the last one it applied.""")
+enums["MAV_CMD"][41051].param[1] = """Command ID."""
+enums["MAV_CMD"][41051].label[1] = """Command ID"""
+enums["MAV_CMD"][41051].param[2] = """The maneuver to execute."""
+enums["MAV_CMD"][41051].label[2] = """Maneuver"""
+enums["MAV_CMD"][41051].param[3] = """Reserved (default:0)"""
+enums["MAV_CMD"][41051].param[4] = """Reserved (default:0)"""
+enums["MAV_CMD"][41051].param[5] = """Reserved (default:0)"""
+enums["MAV_CMD"][41051].param[6] = """Reserved (default:0)"""
+enums["MAV_CMD"][41051].param[7] = """Reserved (default:0)"""
+MAV_CMD_ENUM_END = 41052
+enums["MAV_CMD"][41052] = EnumEntry("MAV_CMD_ENUM_END", """""")
+
+# LARRY_MANEUVER
+enums["LARRY_MANEUVER"] = Enum()
+enums["LARRY_MANEUVER"].bitmask = False
+LARRY_MANEUVER_HOLD = 0
+enums["LARRY_MANEUVER"][0] = EnumEntry("LARRY_MANEUVER_HOLD", """""")
+LARRY_MANEUVER_FOLLOW_GUIDANCE = 1
+enums["LARRY_MANEUVER"][1] = EnumEntry("LARRY_MANEUVER_FOLLOW_GUIDANCE", """""")
+LARRY_MANEUVER_LEAVE_BASE = 2
+enums["LARRY_MANEUVER"][2] = EnumEntry("LARRY_MANEUVER_LEAVE_BASE", """""")
+LARRY_MANEUVER_PARK = 3
+enums["LARRY_MANEUVER"][3] = EnumEntry("LARRY_MANEUVER_PARK", """""")
+LARRY_MANEUVER_ENUM_END = 4
+enums["LARRY_MANEUVER"][4] = EnumEntry("LARRY_MANEUVER_ENUM_END", """""")
 
 # LARRY_PHASE
 enums["LARRY_PHASE"] = Enum()
@@ -519,7 +544,7 @@ enums["LARRY_PHASE"][5] = EnumEntry("LARRY_PHASE_RETURN_TO_BASE", """""")
 LARRY_PHASE_CONTROLLED_STOP = 6
 enums["LARRY_PHASE"][6] = EnumEntry("LARRY_PHASE_CONTROLLED_STOP", """""")
 LARRY_PHASE_UNKNOWN = 255
-enums["LARRY_PHASE"][255] = EnumEntry("LARRY_PHASE_UNKNOWN", """No state machine yet (step 5).""")
+enums["LARRY_PHASE"][255] = EnumEntry("LARRY_PHASE_UNKNOWN", """No mission state received yet.""")
 LARRY_PHASE_ENUM_END = 256
 enums["LARRY_PHASE"][256] = EnumEntry("LARRY_PHASE_ENUM_END", """""")
 
@@ -1043,6 +1068,7 @@ MAVLINK_MSG_ID_COMMAND_LONG = 76
 MAVLINK_MSG_ID_COMMAND_ACK = 77
 MAVLINK_MSG_ID_SET_POSITION_TARGET_LOCAL_NED = 84
 MAVLINK_MSG_ID_LARRY_STATUS = 41000
+MAVLINK_MSG_ID_LARRY_CU_STATUS = 41001
 MAVLINK_MSG_ID_HEARTBEAT = 0
 
 
@@ -1280,6 +1306,47 @@ class MAVLink_larry_status_message(MAVLink_message):
 setattr(MAVLink_larry_status_message, "name", mavlink_msg_deprecated_name_property())
 
 
+class MAVLink_larry_cu_status_message(MAVLink_message):
+    """
+    Control unit -> mission unit, every tick (latest value): the
+    maneuver it executes. Acknowledges LARRY_CMD_MANEUVER.
+    """
+
+    id = MAVLINK_MSG_ID_LARRY_CU_STATUS
+    msgname = "LARRY_CU_STATUS"
+    fieldnames = ["time_boot_ms", "maneuver", "done"]
+    ordered_fieldnames = ["time_boot_ms", "maneuver", "done"]
+    fieldtypes = ["uint32_t", "uint8_t", "uint8_t"]
+    fielddisplays_by_name: Dict[str, str] = {}
+    fieldenums_by_name: Dict[str, str] = {"maneuver": "LARRY_MANEUVER"}
+    fieldunits_by_name: Dict[str, str] = {"time_boot_ms": "ms"}
+    native_format = bytearray(b"<IBB")
+    orders = [0, 1, 2]
+    lengths = [1, 1, 1]
+    array_lengths = [0, 0, 0]
+    crc_extra = 161
+    unpacker = struct.Struct("<IBB")
+    instance_field = None
+    instance_offset = -1
+
+    def __init__(self, time_boot_ms: int, maneuver: int, done: int):
+        MAVLink_message.__init__(self, MAVLink_larry_cu_status_message.id, MAVLink_larry_cu_status_message.msgname)
+        self._fieldnames = MAVLink_larry_cu_status_message.fieldnames
+        self._instance_field = MAVLink_larry_cu_status_message.instance_field
+        self._instance_offset = MAVLink_larry_cu_status_message.instance_offset
+        self.time_boot_ms = time_boot_ms
+        self.maneuver = maneuver
+        self.done = done
+
+    def pack(self, mav: "MAVLink", force_mavlink1: bool = False) -> bytes:
+        return self._pack(mav, self.crc_extra, self.unpacker.pack(self.time_boot_ms, self.maneuver, self.done), force_mavlink1=force_mavlink1)
+
+
+# Define name on the class for backwards compatibility (it is now msgname).
+# Done with setattr to hide the class variable from mypy.
+setattr(MAVLink_larry_cu_status_message, "name", mavlink_msg_deprecated_name_property())
+
+
 class MAVLink_heartbeat_message(MAVLink_message):
     """
     The heartbeat message shows that a system or component is present
@@ -1334,6 +1401,7 @@ mavlink_map: Dict[int, Type[MAVLink_message]] = {
     MAVLINK_MSG_ID_COMMAND_ACK: MAVLink_command_ack_message,
     MAVLINK_MSG_ID_SET_POSITION_TARGET_LOCAL_NED: MAVLink_set_position_target_local_ned_message,
     MAVLINK_MSG_ID_LARRY_STATUS: MAVLink_larry_status_message,
+    MAVLINK_MSG_ID_LARRY_CU_STATUS: MAVLink_larry_cu_status_message,
     MAVLINK_MSG_ID_HEARTBEAT: MAVLink_heartbeat_message,
 }
 
@@ -1906,6 +1974,30 @@ class MAVLink(object):
 
         """
         self.send(self.larry_status_encode(time_boot_ms, last_command_id, task_progress, obstacle_distance, phase, health), force_mavlink1=force_mavlink1)
+
+    def larry_cu_status_encode(self, time_boot_ms: int, maneuver: int, done: int) -> MAVLink_larry_cu_status_message:
+        """
+        Control unit -> mission unit, every tick (latest value): the maneuver
+        it executes. Acknowledges LARRY_CMD_MANEUVER.
+
+        time_boot_ms              : Timestamp (control-unit time). [ms] (type:uint32_t)
+        maneuver                  : The maneuver being executed. (type:uint8_t, values:LARRY_MANEUVER)
+        done                      : 1: the maneuver (LEAVE_BASE, PARK) is complete. (type:uint8_t)
+
+        """
+        return MAVLink_larry_cu_status_message(time_boot_ms, maneuver, done)
+
+    def larry_cu_status_send(self, time_boot_ms: int, maneuver: int, done: int, force_mavlink1: bool = False) -> None:
+        """
+        Control unit -> mission unit, every tick (latest value): the maneuver
+        it executes. Acknowledges LARRY_CMD_MANEUVER.
+
+        time_boot_ms              : Timestamp (control-unit time). [ms] (type:uint32_t)
+        maneuver                  : The maneuver being executed. (type:uint8_t, values:LARRY_MANEUVER)
+        done                      : 1: the maneuver (LEAVE_BASE, PARK) is complete. (type:uint8_t)
+
+        """
+        self.send(self.larry_cu_status_encode(time_boot_ms, maneuver, done), force_mavlink1=force_mavlink1)
 
     def heartbeat_encode(self, type: int, autopilot: int, base_mode: int, custom_mode: int, system_status: int, mavlink_version: int = 3) -> MAVLink_heartbeat_message:
         """

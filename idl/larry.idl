@@ -81,6 +81,93 @@ module larry {
     float target[2];  // TASK: the task location (local frame); else zero
   };
 
+  // --- mission logic (step 5; docs/about-larry.md §2, docs/mission.md) ---
+
+  // Mission phases (about-larry.md §2).
+  enum Phase {
+    IDLE_AT_BASE,
+    READY,
+    LEAVE_BASE,
+    DRIVE_TO_TASK,
+    PARK_AND_UNLOAD,
+    RETURN_TO_BASE,
+    CONTROLLED_STOP
+  };
+
+  // What the control unit does. FOLLOW_GUIDANCE: the MU has guidance authority.
+  enum Maneuver {
+    HOLD,
+    FOLLOW_GUIDANCE,
+    LEAVE_BASE,
+    PARK
+  };
+
+  // The state machine's answer to an operator command. Values are MAV_RESULT values.
+  enum CommandResult {
+    @value(0) ACCEPTED,
+    @value(1) TEMPORARILY_REJECTED,
+    @value(2) DENIED
+  };
+
+  // Bits of Mission.health. Values are LARRY_HEALTH values.
+  enum HealthFlag {
+    @value(1) OBSTACLE_TOO_CLOSE,
+    @value(2) BRAKE_ENGAGED,
+    @value(4) CONTROL_UNIT_LINK_LOST,
+    @value(8) BATTERY_LOW
+  };
+
+  // The state machine's output, every tick (latest value).
+  struct Mission {
+    Header header;
+    Phase phase;
+    boolean has_goal;
+    float goal[2];  // where the MU drives in this phase (task or base), local frame
+    uint8 health;  // HealthFlag bits
+    float progress;  // task progress in [0, 1] while driving to the task; else NaN
+    uint32 last_command_id;  // the last operator command accepted (0: none)
+  };
+
+  // Published once per phase change (for logs, recording and tests).
+  struct PhaseChange {
+    Header header;
+    Phase previous;
+    Phase phase;
+  };
+
+  // Authority handover, MU -> control unit (latest value, every tick).
+  struct ManeuverRequest {
+    Header header;
+    Maneuver maneuver;
+  };
+
+  // Control unit -> MU, every tick: the maneuver it executes. This acknowledges a request.
+  struct ControlUnitStatus {
+    Header header;
+    Maneuver maneuver;
+    boolean done;  // LEAVE_BASE, PARK: the maneuver is complete
+  };
+
+  // The state machine's verdict on one operator command (E-14). The operator bridge acks with it.
+  struct CommandVerdict {
+    Header header;
+    uint32 command_id;
+    CommandResult result;
+  };
+
+  // Battery state of charge (a sensor-pipeline output).
+  struct Battery {
+    Header header;
+    float charge;  // 0 (empty) to 1 (full)
+  };
+
+  // The fused obstacle picture: the nearest obstacle ahead (+x) from all fresh sources.
+  struct Obstacle {
+    Header header;  // the sample time of the oldest sample used
+    double distance_in_meters;  // inf: nothing in range; NaN: no fresh source
+    uint8 sources;  // bit 0: ultrasonic, bit 1: lidar
+  };
+
   // Events on the distance sensor's event service (event-driven-communication page).
   enum DistanceEvent {
     @value(5) OBSTACLE_TOO_CLOSE

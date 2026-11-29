@@ -8,6 +8,13 @@ acknowledged". `confirmation` counts retransmissions (MAVLink convention).
 Receiver: `Inbox`. Acknowledge every copy (an ack can be lost too), but deliver
 a command ID only once. It remembers the last `INBOX_SIZE` IDs.
 
+Receiver whose ack carries a verdict from another node (E-14): `Replies`. The
+operator bridge delivers a new command to the state machine and acks it only
+when the verdict comes back (a tick or two later). It re-acks a retransmitted
+copy with the stored verdict, and stays silent while the verdict is pending
+(the sender retries). A TEMPORARILY_REJECTED verdict is not stored, so the
+sender's next retry is delivered again: "retry later" (docs/mission.md §4).
+
 Heartbeat: `Liveness` is "when did I last hear from the peer". Both are frozen
 values carried in a node's state, so the logic runs identically in lockstep,
 free-running, and replay.
@@ -17,7 +24,8 @@ from dataclasses import dataclass, replace
 
 from larry.clock import NS_PER_S, Duration, Time
 from larry.mavlink.codec import Endpoint
-from larry.mavlink.translate import CommandLong, Params, command_long
+from larry.mavlink import dialect
+from larry.mavlink.translate import CommandAck, CommandLong, Params, ack_to, command_id, command_long, sender
 
 ID_LIMIT = 2**24  # IDs travel in a float (param1): exact below 2^24
 INBOX_SIZE = 64
@@ -65,6 +73,43 @@ class Inbox:
         if command_id in self.seen:
             return self, False
         return Inbox((*self.seen, command_id)[-INBOX_SIZE:]), True
+
+
+@dataclass(frozen=True, slots=True)
+class Awaiting:
+    """A delivered command whose verdict is pending: what its ack needs."""
+
+    command_id: int
+    command: int  # MAV_CMD
+    sender: Endpoint
+
+
+@dataclass(frozen=True, slots=True)
+class Replies:
+    awaiting: tuple[Awaiting, ...] = ()
+    answered: tuple[tuple[int, int], ...] = ()  # (command ID, MAV_RESULT), newest last
+
+    def receive(self, m: CommandLong) -> tuple["Replies", bool, CommandAck | None]:
+        """(replies', deliver, ack now). New: deliver, ack later. Answered: re-ack. Pending: nothing."""
+        cid = command_id(m)
+        for answered_id, result in self.answered:
+            if answered_id == cid:
+                return self, False, ack_to(m.command, cid, result, sender(m))
+        if any(a.command_id == cid for a in self.awaiting):
+            return self, False, None
+        awaiting = (*self.awaiting, Awaiting(cid, m.command, sender(m)))[-INBOX_SIZE:]
+        return replace(self, awaiting=awaiting), True, None
+
+    def answer(self, cid: int, result: int) -> tuple["Replies", CommandAck | None]:
+        """The verdict for a delivered command -> its ack (None if it was not awaited)."""
+        match = [a for a in self.awaiting if a.command_id == cid]
+        if not match:
+            return self, None
+        awaiting = tuple(a for a in self.awaiting if a.command_id != cid)
+        answered = self.answered
+        if result != dialect.MAV_RESULT_TEMPORARILY_REJECTED:
+            answered = (*answered, (cid, result))[-INBOX_SIZE:]
+        return Replies(awaiting, answered), ack_to(match[0].command, cid, result, match[0].sender)
 
 
 @dataclass(frozen=True, slots=True)

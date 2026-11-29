@@ -18,7 +18,8 @@ class Message(ctypes.Structure):
     __hash__ = None  # pyright: ignore[reportAssignmentType]  # mutable: not hashable
 
     def __repr__(self) -> str:
-        fields = ", ".join(f"{name}={_show(getattr(self, name))}" for name, *_ in self._fields_)
+        enums: dict[str, Any] = getattr(type(self), "ENUMS", {})
+        fields = ", ".join(f"{name}={_show(getattr(self, name), enums.get(name))}" for name, *_ in self._fields_)
         return f"{type(self).__name__}({fields})"
 
     __str__ = __repr__
@@ -36,7 +37,10 @@ class Message(ctypes.Structure):
         return str(name)
 
 
-def _show(value: object) -> str:
+def _show(value: object, enum: Any = None) -> str:
+    """`enum`: the IntEnum of an enum-typed field; its member name is shown (unknown values as ints)."""
+    if enum is not None and isinstance(value, int) and value in enum._value2member_map_:
+        return enum(value).name
     if isinstance(value, float):
         return f"{value:.3f}"
     if isinstance(value, ctypes.Array):

@@ -11,8 +11,8 @@
      generates a 1.8 MB Python module. tests/test_mavlink.py checks that every
      copied message has the same id, fields, types and CRC extra as pymavlink's
      common dialect, so a common-speaking peer understands them.
-  3. Larry's own entries: commands (MAV_CMD 41000-41099), phases, LARRY_STATUS
-     (message id 41000). Both ranges are unused in pymavlink's all.xml (2.4.50).
+  3. Larry's own entries: commands (MAV_CMD 41000-41099), phases, maneuvers,
+     LARRY_STATUS (message id 41000), LARRY_CU_STATUS (41001). Both ranges are unused in pymavlink's all.xml (2.4.50).
 -->
 <mavlink>
   <include>minimal.xml</include>
@@ -68,6 +68,16 @@
       <entry value="41050" name="LARRY_CMD_EMERGENCY_BRAKE"><description>Mission unit -> control unit: brake now (R-F-04).</description>
         <param index="1" label="Command ID">Command ID.</param>
         <param index="2" label="Distance" units="m">The distance reading that triggered it.</param></entry>
+      <entry value="41051" name="LARRY_CMD_MANEUVER"><description>Mission unit -> control unit: authority handover (docs/mission.md). The receiver applies a maneuver command only if its ID is newer than the last one it applied.</description>
+        <param index="1" label="Command ID">Command ID.</param>
+        <param index="2" label="Maneuver" enum="LARRY_MANEUVER">The maneuver to execute.</param></entry>
+    </enum>
+    <!-- What the control unit does (larry::Maneuver). FOLLOW_GUIDANCE: the mission unit has guidance authority. -->
+    <enum name="LARRY_MANEUVER">
+      <entry value="0" name="LARRY_MANEUVER_HOLD"/>
+      <entry value="1" name="LARRY_MANEUVER_FOLLOW_GUIDANCE"/>
+      <entry value="2" name="LARRY_MANEUVER_LEAVE_BASE"/>
+      <entry value="3" name="LARRY_MANEUVER_PARK"/>
     </enum>
     <!-- about-larry.md section 2. -->
     <enum name="LARRY_PHASE">
@@ -78,7 +88,7 @@
       <entry value="4" name="LARRY_PHASE_PARK_AND_UNLOAD"/>
       <entry value="5" name="LARRY_PHASE_RETURN_TO_BASE"/>
       <entry value="6" name="LARRY_PHASE_CONTROLLED_STOP"/>
-      <entry value="255" name="LARRY_PHASE_UNKNOWN"><description>No state machine yet (step 5).</description></entry>
+      <entry value="255" name="LARRY_PHASE_UNKNOWN"><description>No mission state received yet.</description></entry>
     </enum>
     <enum name="LARRY_HEALTH" bitmask="true">
       <entry value="1" name="LARRY_HEALTH_OBSTACLE_TOO_CLOSE"/>
@@ -151,6 +161,12 @@
       <field type="float" name="obstacle_distance" units="m">Distance to the nearest obstacle; NaN if unknown.</field>
       <field type="uint8_t" name="phase" enum="LARRY_PHASE">Current phase.</field>
       <field type="uint8_t" name="health" enum="LARRY_HEALTH" display="bitmask">Health flags.</field>
+    </message>
+    <message id="41001" name="LARRY_CU_STATUS">
+      <description>Control unit -> mission unit, every tick (latest value): the maneuver it executes. Acknowledges LARRY_CMD_MANEUVER.</description>
+      <field type="uint32_t" name="time_boot_ms" units="ms">Timestamp (control-unit time).</field>
+      <field type="uint8_t" name="maneuver" enum="LARRY_MANEUVER">The maneuver being executed.</field>
+      <field type="uint8_t" name="done">1: the maneuver (LEAVE_BASE, PARK) is complete.</field>
     </message>
   </messages>
 </mavlink>

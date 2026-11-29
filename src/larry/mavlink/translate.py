@@ -6,8 +6,10 @@
 | State | LOCAL_POSITION_NED | z = vz = 0 |
 | BrakeCommand | COMMAND_LONG LARRY_CMD_EMERGENCY_BRAKE | param2 = distance |
 | OperatorCommand | COMMAND_LONG LARRY_CMD_* | param5, param6 = task location |
-| (ack) | COMMAND_ACK | result_param2 = command ID |
-| (telemetry) | LARRY_STATUS | |
+| CommandVerdict | COMMAND_ACK | result_param2 = command ID; CommandResult = MAV_RESULT |
+| ManeuverRequest | COMMAND_LONG LARRY_CMD_MANEUVER | param2 = maneuver |
+| ControlUnitStatus | LARRY_CU_STATUS | |
+| Mission (telemetry) | LARRY_STATUS | Phase -> LARRY_PHASE, health bits = LARRY_HEALTH |
 
 Every COMMAND_LONG carries its command ID in param1 (reliable.py). Stamps go
 through `time_boot_ms` (codec.to_ms / from_ms): millisecond resolution.
@@ -17,8 +19,21 @@ import math
 
 from larry.clock import Time
 from larry.mavlink import dialect
-from larry.mavlink.codec import Endpoint, from_ms, to_ms
-from larry.messages import BrakeCommand, Guidance, Header, OperatorCommand, OperatorCommandKind, State
+from larry.mavlink.codec import Endpoint, MavMessage, from_ms, to_ms
+from larry.messages import (
+    BrakeCommand,
+    CommandResult,
+    ControlUnitStatus,
+    Guidance,
+    Header,
+    HealthFlag,
+    Maneuver,
+    ManeuverRequest,
+    OperatorCommand,
+    OperatorCommandKind,
+    Phase,
+    State,
+)
 
 M = dialect
 
@@ -29,6 +44,7 @@ CommandAck = M.MAVLink_command_ack_message
 LocalPosition = M.MAVLink_local_position_ned_message
 PositionTarget = M.MAVLink_set_position_target_local_ned_message
 LarryStatus = M.MAVLink_larry_status_message
+CuStatus = M.MAVLink_larry_cu_status_message
 
 # Velocity setpoint: ignore position, acceleration, yaw, yaw rate.
 VELOCITY_ONLY = (
@@ -52,6 +68,34 @@ OPERATOR_COMMANDS: dict[OperatorCommandKind, int] = {
     OperatorCommandKind.CLEAR_FAULT: M.LARRY_CMD_CLEAR_FAULT,
 }
 _OPERATOR_KINDS = {v: k for k, v in OPERATOR_COMMANDS.items()}
+
+PHASES: dict[Phase, int] = {
+    Phase.IDLE_AT_BASE: M.LARRY_PHASE_IDLE_AT_BASE,
+    Phase.READY: M.LARRY_PHASE_READY,
+    Phase.LEAVE_BASE: M.LARRY_PHASE_LEAVE_BASE,
+    Phase.DRIVE_TO_TASK: M.LARRY_PHASE_DRIVE_TO_TASK,
+    Phase.PARK_AND_UNLOAD: M.LARRY_PHASE_PARK_AND_UNLOAD,
+    Phase.RETURN_TO_BASE: M.LARRY_PHASE_RETURN_TO_BASE,
+    Phase.CONTROLLED_STOP: M.LARRY_PHASE_CONTROLLED_STOP,
+}
+MANEUVERS: dict[Maneuver, int] = {
+    Maneuver.HOLD: M.LARRY_MANEUVER_HOLD,
+    Maneuver.FOLLOW_GUIDANCE: M.LARRY_MANEUVER_FOLLOW_GUIDANCE,
+    Maneuver.LEAVE_BASE: M.LARRY_MANEUVER_LEAVE_BASE,
+    Maneuver.PARK: M.LARRY_MANEUVER_PARK,
+}
+_MANEUVERS = {v: k for k, v in MANEUVERS.items()}
+RESULTS: dict[CommandResult, int] = {
+    CommandResult.ACCEPTED: M.MAV_RESULT_ACCEPTED,
+    CommandResult.TEMPORARILY_REJECTED: M.MAV_RESULT_TEMPORARILY_REJECTED,
+    CommandResult.DENIED: M.MAV_RESULT_DENIED,
+}
+HEALTH: dict[HealthFlag, int] = {
+    HealthFlag.OBSTACLE_TOO_CLOSE: M.LARRY_HEALTH_OBSTACLE_TOO_CLOSE,
+    HealthFlag.BRAKE_ENGAGED: M.LARRY_HEALTH_BRAKE_ENGAGED,
+    HealthFlag.CONTROL_UNIT_LINK_LOST: M.LARRY_HEALTH_CONTROL_UNIT_LINK_LOST,
+    HealthFlag.BATTERY_LOW: M.LARRY_HEALTH_BATTERY_LOW,
+}
 
 type Params = tuple[float, float, float, float, float, float]  # param2..param7 (param1 is the command ID)
 NO_PARAMS: Params = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -101,7 +145,15 @@ def command_id(m: CommandLong | CommandAck) -> int:
 
 def ack(m: CommandLong, result: int) -> CommandAck:
     """The COMMAND_ACK for a received COMMAND_LONG, addressed to its sender."""
-    return CommandAck(m.command, result, 255, command_id(m), m.get_srcSystem(), m.get_srcComponent())
+    return ack_to(m.command, command_id(m), result, sender(m))
+
+
+def ack_to(command: int, cid: int, result: int, to: Endpoint) -> CommandAck:
+    return CommandAck(command, result, 255, cid, to.system, to.component)
+
+
+def sender(m: MavMessage) -> Endpoint:
+    return Endpoint(m.get_srcSystem(), m.get_srcComponent())
 
 
 def brake_params(b: BrakeCommand) -> tuple[int, Params]:
@@ -128,6 +180,30 @@ def operator_from_mavlink(m: CommandLong, t: Time) -> OperatorCommand | None:
     return OperatorCommand(header=Header(stamp_ns=t), command_id=command_id(m), kind=kind, target=target)
 
 
+# --- authority handover (docs/mission.md) ----------------------------------------------
+
+
+def maneuver_params(r: ManeuverRequest) -> tuple[int, Params]:
+    return M.LARRY_CMD_MANEUVER, (float(MANEUVERS[Maneuver(r.maneuver)]), 0.0, 0.0, 0.0, 0.0, 0.0)
+
+
+def maneuver_from_mavlink(m: CommandLong, t: Time) -> ManeuverRequest | None:
+    """None unless it is a LARRY_CMD_MANEUVER with a known maneuver. Stamped with the receive tick."""
+    maneuver = _MANEUVERS.get(int(m.param2)) if m.command == M.LARRY_CMD_MANEUVER else None
+    return None if maneuver is None else ManeuverRequest(header=Header(stamp_ns=t), maneuver=maneuver)
+
+
+def cu_status_to_mavlink(s: ControlUnitStatus) -> CuStatus:
+    return CuStatus(to_ms(s.header.stamp_ns), MANEUVERS[Maneuver(s.maneuver)], int(s.done))
+
+
+def cu_status_from_mavlink(m: CuStatus, near: Time) -> ControlUnitStatus | None:
+    maneuver = _MANEUVERS.get(m.maneuver)
+    if maneuver is None:
+        return None
+    return ControlUnitStatus(header=Header(stamp_ns=from_ms(m.time_boot_ms, near)), maneuver=maneuver, done=bool(m.done))
+
+
 # --- heartbeat and telemetry -----------------------------------------------------------
 
 
@@ -137,3 +213,7 @@ def heartbeat(mav_type: int, custom_mode: int = 0) -> Heartbeat:
 
 def status(t: Time, *, phase: int, health: int, last_command_id: int, obstacle_m: float = math.nan, progress: float = math.nan) -> LarryStatus:
     return LarryStatus(to_ms(t), last_command_id, progress, obstacle_m, phase, health)
+
+
+def health_to_mavlink(bits: int) -> int:
+    return sum(v for flag, v in HEALTH.items() if bits & flag)

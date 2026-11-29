@@ -7,7 +7,7 @@ from typing import ClassVar
 
 from larry.message import Message
 
-__all__ = ['Actuation', 'BrakeCommand', 'Distance', 'DistanceEvent', 'EVENT_REGISTRY', 'Guidance', 'Header', 'HealthEvent', 'MavlinkFrame', 'OperatorCommand', 'OperatorCommandKind', 'Position', 'REGISTRY', 'State']
+__all__ = ['Actuation', 'Battery', 'BrakeCommand', 'CommandResult', 'CommandVerdict', 'ControlUnitStatus', 'Distance', 'DistanceEvent', 'EVENT_REGISTRY', 'Guidance', 'Header', 'HealthEvent', 'HealthFlag', 'Maneuver', 'ManeuverRequest', 'MavlinkFrame', 'Mission', 'Obstacle', 'OperatorCommand', 'OperatorCommandKind', 'Phase', 'PhaseChange', 'Position', 'REGISTRY', 'State']
 
 
 class OperatorCommandKind(IntEnum):
@@ -20,6 +20,44 @@ class OperatorCommandKind(IntEnum):
     RETURN_TO_BASE = 4
     UNLOAD_DONE = 5
     CLEAR_FAULT = 6
+
+
+class Phase(IntEnum):
+    """Mission phases (about-larry.md §2)."""
+
+    IDLE_AT_BASE = 0
+    READY = 1
+    LEAVE_BASE = 2
+    DRIVE_TO_TASK = 3
+    PARK_AND_UNLOAD = 4
+    RETURN_TO_BASE = 5
+    CONTROLLED_STOP = 6
+
+
+class Maneuver(IntEnum):
+    """What the control unit does. FOLLOW_GUIDANCE: the MU has guidance authority."""
+
+    HOLD = 0
+    FOLLOW_GUIDANCE = 1
+    LEAVE_BASE = 2
+    PARK = 3
+
+
+class CommandResult(IntEnum):
+    """The state machine's answer to an operator command. Values are MAV_RESULT values."""
+
+    ACCEPTED = 0
+    TEMPORARILY_REJECTED = 1
+    DENIED = 2
+
+
+class HealthFlag(IntEnum):
+    """Bits of Mission.health. Values are LARRY_HEALTH values."""
+
+    OBSTACLE_TOO_CLOSE = 1
+    BRAKE_ENGAGED = 2
+    CONTROL_UNIT_LINK_LOST = 4
+    BATTERY_LOW = 8
 
 
 class DistanceEvent(IntEnum):
@@ -191,6 +229,140 @@ class OperatorCommand(Message):
     SIZE: ClassVar[int] = 24
     ALIGN: ClassVar[int] = 8
     OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'command_id': 8, 'kind': 12, 'target': 16}
+    ENUMS: ClassVar[dict[str, type[IntEnum]]] = {'kind': OperatorCommandKind}  # enum-typed fields, for repr
+
+
+class Mission(Message):
+    """The state machine's output, every tick (latest value).
+
+    larry::Mission: 40 bytes, align 8.
+    """
+
+    _fields_ = [
+        ("header", Header),
+        ("phase", ctypes.c_uint32),  # Phase
+        ("has_goal", ctypes.c_bool),
+        ("goal", ctypes.c_float * 2),  # where the MU drives in this phase (task or base), local frame
+        ("health", ctypes.c_uint8),  # HealthFlag bits
+        ("progress", ctypes.c_float),  # task progress in [0, 1] while driving to the task; else NaN
+        ("last_command_id", ctypes.c_uint32),  # the last operator command accepted (0: none)
+    ]
+    IDL_NAME: ClassVar[str] = "larry::Mission"
+    SCHEMA_HASH: ClassVar[str] = "c87561a7e4bff3a7"
+    SIZE: ClassVar[int] = 40
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'phase': 8, 'has_goal': 12, 'goal': 16, 'health': 24, 'progress': 28, 'last_command_id': 32}
+    ENUMS: ClassVar[dict[str, type[IntEnum]]] = {'phase': Phase}  # enum-typed fields, for repr
+
+
+class PhaseChange(Message):
+    """Published once per phase change (for logs, recording and tests).
+
+    larry::PhaseChange: 16 bytes, align 8.
+    """
+
+    _fields_ = [
+        ("header", Header),
+        ("previous", ctypes.c_uint32),  # Phase
+        ("phase", ctypes.c_uint32),  # Phase
+    ]
+    IDL_NAME: ClassVar[str] = "larry::PhaseChange"
+    SCHEMA_HASH: ClassVar[str] = "220530e1eae8ab7f"
+    SIZE: ClassVar[int] = 16
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'previous': 8, 'phase': 12}
+    ENUMS: ClassVar[dict[str, type[IntEnum]]] = {'previous': Phase, 'phase': Phase}  # enum-typed fields, for repr
+
+
+class ManeuverRequest(Message):
+    """Authority handover, MU -> control unit (latest value, every tick).
+
+    larry::ManeuverRequest: 16 bytes, align 8.
+    """
+
+    _fields_ = [
+        ("header", Header),
+        ("maneuver", ctypes.c_uint32),  # Maneuver
+    ]
+    IDL_NAME: ClassVar[str] = "larry::ManeuverRequest"
+    SCHEMA_HASH: ClassVar[str] = "0a1b5484bedabcb9"
+    SIZE: ClassVar[int] = 16
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'maneuver': 8}
+    ENUMS: ClassVar[dict[str, type[IntEnum]]] = {'maneuver': Maneuver}  # enum-typed fields, for repr
+
+
+class ControlUnitStatus(Message):
+    """Control unit -> MU, every tick: the maneuver it executes. This acknowledges a request.
+
+    larry::ControlUnitStatus: 16 bytes, align 8.
+    """
+
+    _fields_ = [
+        ("header", Header),
+        ("maneuver", ctypes.c_uint32),  # Maneuver
+        ("done", ctypes.c_bool),  # LEAVE_BASE, PARK: the maneuver is complete
+    ]
+    IDL_NAME: ClassVar[str] = "larry::ControlUnitStatus"
+    SCHEMA_HASH: ClassVar[str] = "80a7e8f5cb5470e1"
+    SIZE: ClassVar[int] = 16
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'maneuver': 8, 'done': 12}
+    ENUMS: ClassVar[dict[str, type[IntEnum]]] = {'maneuver': Maneuver}  # enum-typed fields, for repr
+
+
+class CommandVerdict(Message):
+    """The state machine's verdict on one operator command (E-14). The operator bridge acks with it.
+
+    larry::CommandVerdict: 16 bytes, align 8.
+    """
+
+    _fields_ = [
+        ("header", Header),
+        ("command_id", ctypes.c_uint32),
+        ("result", ctypes.c_uint32),  # CommandResult
+    ]
+    IDL_NAME: ClassVar[str] = "larry::CommandVerdict"
+    SCHEMA_HASH: ClassVar[str] = "1c08fee928f91f7d"
+    SIZE: ClassVar[int] = 16
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'command_id': 8, 'result': 12}
+    ENUMS: ClassVar[dict[str, type[IntEnum]]] = {'result': CommandResult}  # enum-typed fields, for repr
+
+
+class Battery(Message):
+    """Battery state of charge (a sensor-pipeline output).
+
+    larry::Battery: 16 bytes, align 8.
+    """
+
+    _fields_ = [
+        ("header", Header),
+        ("charge", ctypes.c_float),  # 0 (empty) to 1 (full)
+    ]
+    IDL_NAME: ClassVar[str] = "larry::Battery"
+    SCHEMA_HASH: ClassVar[str] = "7eef9057d4d0ef61"
+    SIZE: ClassVar[int] = 16
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'charge': 8}
+
+
+class Obstacle(Message):
+    """The fused obstacle picture: the nearest obstacle ahead (+x) from all fresh sources.
+
+    larry::Obstacle: 24 bytes, align 8.
+    """
+
+    _fields_ = [
+        ("header", Header),  # the sample time of the oldest sample used
+        ("distance_in_meters", ctypes.c_double),  # inf: nothing in range; NaN: no fresh source
+        ("sources", ctypes.c_uint8),  # bit 0: ultrasonic, bit 1: lidar
+    ]
+    IDL_NAME: ClassVar[str] = "larry::Obstacle"
+    SCHEMA_HASH: ClassVar[str] = "dd539c568fa4b6dc"
+    SIZE: ClassVar[int] = 24
+    ALIGN: ClassVar[int] = 8
+    OFFSETS: ClassVar[dict[str, int]] = {'header': 0, 'distance_in_meters': 8, 'sources': 16}
 
 
 # IDL scoped name -> class, for recorders and replayers.
@@ -204,9 +376,20 @@ REGISTRY: dict[str, type[Message]] = {
     "larry::Actuation": Actuation,
     "larry::MavlinkFrame": MavlinkFrame,
     "larry::OperatorCommand": OperatorCommand,
+    "larry::Mission": Mission,
+    "larry::PhaseChange": PhaseChange,
+    "larry::ManeuverRequest": ManeuverRequest,
+    "larry::ControlUnitStatus": ControlUnitStatus,
+    "larry::CommandVerdict": CommandVerdict,
+    "larry::Battery": Battery,
+    "larry::Obstacle": Obstacle,
 }
 EVENT_REGISTRY: dict[str, type[IntEnum]] = {
     "larry::OperatorCommandKind": OperatorCommandKind,
+    "larry::Phase": Phase,
+    "larry::Maneuver": Maneuver,
+    "larry::CommandResult": CommandResult,
+    "larry::HealthFlag": HealthFlag,
     "larry::DistanceEvent": DistanceEvent,
     "larry::HealthEvent": HealthEvent,
 }

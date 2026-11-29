@@ -424,8 +424,11 @@ def generate_python(module: Module, source_name: str) -> str:
             f"    SIZE: ClassVar[int] = {lay.size}",
             f"    ALIGN: ClassVar[int] = {lay.align}",
             f"    OFFSETS: ClassVar[dict[str, int]] = {dict(lay.offsets)!r}",
-            "",
         ]
+        if typed := [f for f in s.fields if f.type_name in enums and not f.dims]:
+            entries = ", ".join(f"{f.name!r}: {f.type_name}" for f in typed)
+            out.append(f"    ENUMS: ClassVar[dict[str, type[IntEnum]]] = {{{entries}}}  # enum-typed fields, for repr")
+        out.append("")
     out += [
         "",
         "# IDL scoped name -> class, for recorders and replayers.",
