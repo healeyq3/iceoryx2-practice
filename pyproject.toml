@@ -9,6 +9,9 @@ dependencies = [
     "pymavlink>=2.4.50",
 ]
 
+[project.scripts]
+larry = "larry.cli:main"
+
 [build-system]
 requires = ["uv_build>=0.13.10, <0.14"]
 build-backend = "uv_build"

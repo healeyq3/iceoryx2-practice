@@ -9,9 +9,9 @@
 | services and wiring (explicit, port → service) | validation rules |
 | trigger numbers (periods, timeouts: node params) | trigger kinds (`triggers()` in the node) |
 
-`kind` is a key in the node registry (`larry.registry`), not an import path.
+`kind` is a key in the node registry (`larry.core.registry`), not an import path.
 The registry is an allowlist. A config cannot run arbitrary code, and renaming a module does not break configs.
-`node_packages = ["fakes.nodes"]` imports more kinds, from a second allowlist (`larry.config.NODE_PACKAGES`).
+`node_packages = ["fakes.nodes"]` imports more kinds, from a second allowlist (`larry.system.config.NODE_PACKAGES`).
 
 Services (`[services]`), one kind each:
 
@@ -44,8 +44,8 @@ base + overlays ─► merge ─► validate ─► artifact ─► verify hashe
 ```
 
 ```sh
-uv run python -m larry.config check configs/larry.toml -O configs/sim.toml -o build/larry.json
-uv run python -m larry.launch sim configs/larry.toml -O configs/sim.toml --until 60   # writes its own artifact
+uv run larry check configs/larry.toml -O configs/sim.toml -o build/larry.json
+uv run larry sim configs/larry.toml -O configs/sim.toml --until 60   # writes its own artifact
 ```
 
 The artifact holds the merged config, its hash, and the schema hash of every message type it uses.

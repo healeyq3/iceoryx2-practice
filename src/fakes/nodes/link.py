@@ -12,12 +12,12 @@ Triggers: each frame written (OnWrite tx), and WakeAt for the next delivery.
 from dataclasses import dataclass
 from typing import Annotated, Final, final, override
 
-from larry.clock import Time, seconds
+from larry.core.clock import Time, seconds
 from larry.messages import MavlinkFrame
-from larry.node import AbstractNode
-from larry.ports import StreamIn, StreamOut, WakeAt
-from larry.registry import register
-from larry.triggers import Activation, OnWrite, Triggers
+from larry.core.node import AbstractNode
+from larry.core.ports import StreamIn, StreamOut, WakeAt
+from larry.core.registry import register
+from larry.core.triggers import Activation, OnWrite, Triggers
 
 from fakes.noise import rng
 
@@ -58,7 +58,7 @@ class Link(AbstractNode[tuple[tuple[InFlight, ...], int], Inputs, Outputs]):
     seed: int = 0
     name: str = "link"
 
-    def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.abstract)
+    def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.core.abstract)
         if not 0.0 <= self.loss < 1.0 or self.latency_s <= 0.0 or self.jitter_s < 0.0:
             raise ValueError(f"{self.name}: need 0 <= loss < 1, latency_s > 0, jitter_s >= 0")
 

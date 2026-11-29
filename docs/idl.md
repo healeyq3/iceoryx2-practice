@@ -51,7 +51,7 @@ table BrakeCommand {
 
 ## 4 Decision
 
-1. **Mission-unit messages: OMG IDL subset**, with our own generator (`larry.idl`). Reasons:
+1. **Mission-unit messages: OMG IDL subset**, with our own generator (`larry.idl.generator`). Reasons:
    - It matches iceoryx2's primary model: a fixed-layout struct in shared memory.
    - All Larry messages are fixed-size. The largest planned one is a 72-bin lidar scan.
    - Writing the generator makes the layout rules explicit and testable (§5).
@@ -62,7 +62,7 @@ table BrakeCommand {
 
 This is the cost of fixed layouts. A recording from last month must still replay after a field changes.
 - The generator computes a **schema hash** for each message, from its full definition (names, types, order, nested types).
-- Recordings store the hash of every message type they use (`larry.recording`).
+- Recordings store the hash of every message type they use (`larry.record.recording`).
 - A replay with a different hash fails at once with a clear error. It does not misread bytes.
 - A migration can then convert old recordings. This is explicit work, but it is not silent corruption.
 

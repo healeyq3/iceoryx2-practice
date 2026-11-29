@@ -17,7 +17,7 @@ The first pass (tag `first-pass`) needed end-of-tick markers (`LARRY_TICK`) to r
 
 ## 2 The wire format: `idl/larry_mavlink.xml`
 
-Generated with `uv run python -m larry.mavlink.gen` into `src/larry/mavlink/dialect.py`, which is committed. `tests/test_mavlink.py` checks that the generated file is fresh, like `larry.idl`.
+Generated with `uv run larry gen` into `src/larry/mavlink/dialect.py`, which is committed. `tests/test_mavlink.py` checks that the generated file is fresh, like `larry.idl.generator`.
 
 | Part | Content | Why |
 |---|---|---|
@@ -67,7 +67,7 @@ How each bridge is triggered: `architecture.md` §6.
 
 ```sh
 # the whole system, sim, 15 processes, seeded loss on the operator link:
-uv run python -m larry.launch sim configs/larry.toml -O configs/sim.toml --until 90 --show mission --show operator_bridge
+uv run larry sim configs/larry.toml -O configs/sim.toml --until 90 --show mission --show operator_bridge
 # the same in real time:
-uv run python -m larry.launch real configs/larry.toml -O configs/sim.toml --duration 30 --show mission
+uv run larry real configs/larry.toml -O configs/sim.toml --duration 30 --show mission
 ```

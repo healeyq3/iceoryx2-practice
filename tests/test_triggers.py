@@ -1,8 +1,8 @@
-"""Schedule: a node's trigger state (larry.triggers). No clock, no transport."""
+"""Schedule: a node's trigger state (larry.core.triggers). No clock, no transport."""
 
 import pytest
 
-from larry.triggers import START, WOKE, Activation, Deadline, Every, Missed, OnWrite, Schedule, Tick, Wrote
+from larry.core.triggers import START, WOKE, Activation, Deadline, Every, Missed, OnWrite, Schedule, Tick, Wrote
 
 MS = 1_000_000
 

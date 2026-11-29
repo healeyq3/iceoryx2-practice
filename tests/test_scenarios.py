@@ -10,11 +10,11 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from larry.clock import NS_PER_S
-from larry.config import Resolved, load
-from larry.runner import StepRecord
+from larry.core.clock import NS_PER_S
+from larry.system.config import Resolved, load
+from larry.runtime.runner import StepRecord
 from larry.messages import Alarm, Phase
-from larry.sim import local
+from larry.runtime.sim import local
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIGS = ROOT / "configs"
@@ -94,7 +94,7 @@ def test_sim_runs_are_deterministic() -> None:
 def test_across_processes_equals_in_process(tmp_path: Path) -> None:
     until = 15.0
     result = subprocess.run(
-        [sys.executable, "-m", "larry.launch", "sim", str(CONFIGS / "larry.toml"), "-O", str(CONFIGS / "sim.toml"),
+        [sys.executable, "-m", "larry.cli", "sim", str(CONFIGS / "larry.toml"), "-O", str(CONFIGS / "sim.toml"),
          "--until", str(until), "--trace-dir", str(tmp_path)],
         cwd=tmp_path, env=dict(os.environ), capture_output=True, text=True, timeout=300, check=False,
     )  # fmt: skip

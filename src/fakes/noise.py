@@ -6,7 +6,7 @@ give the same sample in every run, process, and transport.
 
 import random
 
-from larry.clock import Time
+from larry.core.clock import Time
 
 
 def rng(seed: int, stream: int, t: Time, index: int = 0) -> random.Random:

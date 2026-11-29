@@ -72,7 +72,7 @@ Thus free-running execution is not deterministic.
 The tick grid of §1 makes a node wait for the next tick before it can react.
 A chain of $r$ nodes then takes up to $r$ periods.
 We remove the grid. The tick times become *instants*, and the nodes' triggers generate them.
-This is what `larry.triggers` and `larry.sim` implement.
+This is what `larry.core.triggers` and `larry.runtime.sim` implement.
 
 **Instants.** The instants are times $t_0 < t_1 < t_2 < \cdots$.
 At instant $t_k$, node $i$ steps if one of its triggers fires at $t_k$:
@@ -127,7 +127,7 @@ Break it with a timer, or by writing only on change (State outputs do this).
 
 ## 6 Real time
 
-In a real-time run, each node runs in its own process, on its own clock (`larry.realtime`).
+In a real-time run, each node runs in its own process, on its own clock (`larry.runtime.realtime`).
 The same `Schedule` decides what is due; only the source of the times differs.
 
 - Timer causes: the step gets the scheduled time $t$, not "now".
@@ -136,13 +136,13 @@ The same `Schedule` decides what is due; only the source of the times differs.
 
 The *lag* is the clock reading at the start of a step minus $t$.
 A real-time run is not deterministic: the receive times change from run to run (§3).
-Each node records $(t, c_i, u_i, y_i)$ for every step (`larry.recording`).
-Replay feeds the record back to $f_i$, so replay is exact (`larry.replay`).
+Each node records $(t, c_i, u_i, y_i)$ for every step (`larry.record.recording`).
+Replay feeds the record back to $f_i$, so replay is exact (`larry.record.replay`).
 
 ## 7 Across processes
 
 In sim, every node also runs in its own process, and data goes over iceoryx2 as in real time.
-The conductor (`larry.sim`) owns time, and nothing else. Per wave:
+The conductor (`larry.runtime.sim`) owns time, and nothing else. Per wave:
 
 1. **Step.** Each node of the wave reads its inputs and steps; it holds its outputs. Barrier.
 2. **Commit.** Each node writes its outputs to the real services and notifies. Barrier.

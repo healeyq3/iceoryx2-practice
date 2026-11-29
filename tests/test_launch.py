@@ -1,4 +1,4 @@
-"""Across processes: one process per node, iceoryx2 between them (larry.launch).
+"""Across processes: one process per node, iceoryx2 between them (larry.runtime.launch).
 
 sim: the conductor drives the node processes; every node's step records
 must equal the in-process run, line for line.
@@ -11,9 +11,9 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from larry.config import load
-from larry.runner import StepRecord
-from larry.sim import local
+from larry.system.config import load
+from larry.runtime.runner import StepRecord
+from larry.runtime.sim import local
 
 TESTS = Path(__file__).resolve().parent
 CONFIG = TESTS / "configs" / "toys.toml"
@@ -22,7 +22,7 @@ ENV = {**os.environ, "PYTHONPATH": str(TESTS)}
 
 def launch(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "larry.launch", *args, str(CONFIG), "--import=toys"],
+        [sys.executable, "-m", "larry.cli", *args, str(CONFIG), "--import=toys"],
         env=ENV, capture_output=True, text=True, timeout=120, check=False,
     )
 

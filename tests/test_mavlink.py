@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pymavlink.dialects.v20 import common  # pyright: ignore[reportMissingTypeStubs]
 
-from larry.clock import NS_PER_S, Time
+from larry.core.clock import NS_PER_S, Time
 from larry.mavlink import dialect
 from larry.mavlink.codec import MISSION_UNIT, OPERATOR, decode, encode, frame_bytes, from_ms, pack, to_frame, to_ms, unpack
 from larry.mavlink.reliable import Inbox, Outbox, Replies
@@ -34,7 +34,7 @@ T = 1_000 * NS_PER_S  # some time, whole milliseconds
 
 
 def test_generated_dialect_is_fresh() -> None:
-    result = subprocess.run([sys.executable, "-m", "larry.mavlink.gen", "--check"], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, "-m", "larry.cli", "gen", "--check"], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
 

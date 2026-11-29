@@ -5,11 +5,11 @@ import os
 import iceoryx2 as iox2
 import pytest
 
-from larry.abstract import Module
-from larry.clock import AbstractClock, ManualClock, MonotonicClock
-from larry.graph import EventService, Graph, RequestService, StateService, StreamService
+from larry.core.abstract import Module
+from larry.core.clock import AbstractClock, ManualClock, MonotonicClock
+from larry.system.graph import EventService, Graph, RequestService, StateService, StreamService
 from larry.messages import Alarm, CommandVerdict, Distance, OperatorCommand
-from larry.transport import (
+from larry.runtime.transport import (
     AbstractClient,
     AbstractEventReader,
     AbstractEventWriter,
@@ -20,8 +20,8 @@ from larry.transport import (
     AbstractStreamWriter,
     AbstractTransport,
 )
-from larry.transports.iox import IoxServices, IoxTransport
-from larry.transports.memory import Bus
+from larry.runtime.transports.iox import IoxServices, IoxTransport
+from larry.runtime.transports.memory import Bus
 
 
 def transports() -> list[AbstractTransport]:

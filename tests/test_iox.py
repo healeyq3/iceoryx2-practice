@@ -13,11 +13,11 @@ import pytest
 from test_sim import brake_graph, request_graph
 from toys import MS, AlarmLog, Phases, Raiser, Watch
 
-from larry.graph import EventService, Graph, Instance, StateService
-from larry.runner import NodeRunner, StepRecord
+from larry.system.graph import EventService, Graph, Instance, StateService
+from larry.runtime.runner import NodeRunner, StepRecord
 from larry.messages import Alarm, Mission
-from larry.sim import AbstractNodeRunner, Conductor, LocalRunner, local
-from larry.transports.iox import IoxServices, IoxTransport
+from larry.runtime.sim import AbstractNodeRunner, Conductor, LocalRunner, local
+from larry.runtime.transports.iox import IoxServices, IoxTransport
 
 _run = itertools.count()
 

@@ -1,7 +1,7 @@
 # Larry's mission unit: its nodes, their parameters, and the wiring (docs/config.md).
 # Check it (and write the deployable artifact) with:
-#   uv run python -m larry.config check configs/larry.toml -o build/larry.json
-# Run the whole system in sim with:  uv run python -m larry.launch sim configs/larry.toml -O configs/sim.toml
+#   uv run larry check configs/larry.toml -o build/larry.json
+# Run the whole system in sim with:  uv run larry sim configs/larry.toml -O configs/sim.toml
 #
 # `external = true`: on the vehicle, a driver or link adapter writes the service
 # (sensor pipelines, UDP links). configs/sim.toml adds fakes that write them.

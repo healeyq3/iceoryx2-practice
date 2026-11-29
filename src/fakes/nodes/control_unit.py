@@ -23,10 +23,10 @@ side and a toy controller.
 from dataclasses import dataclass, field, replace
 from typing import Annotated, Final, final, override
 
-from larry.clock import Time, seconds
-from larry.geometry import Vec, clamp_norm, distance, norm, vec
+from larry.core.clock import Time, seconds
+from larry.nodes.guidance.geometry import Vec, clamp_norm, distance, norm, vec
 from larry.mavlink import dialect
-from larry.mavlink.codec import CONTROL_UNIT, MavMessage, pack, unpack
+from larry.mavlink.codec import CONTROL_UNIT, LINK_DEPTH, MavMessage, pack, unpack
 from larry.mavlink.reliable import Inbox
 from larry.mavlink.translate import (
     CommandLong,
@@ -42,11 +42,10 @@ from larry.mavlink.translate import (
     state_to_mavlink,
 )
 from larry.messages import Actuation, ControlUnitStatus, Header, Maneuver, MavlinkFrame, VehicleState
-from larry.node import AbstractNode
-from larry.nodes.cu_bridge import LINK_DEPTH
-from larry.ports import Latest, StateIn, StreamIn, StreamOut
-from larry.registry import register
-from larry.triggers import Activation, Deadline, Every, OnWrite, Triggers
+from larry.core.node import AbstractNode
+from larry.core.ports import Latest, StateIn, StreamIn, StreamOut
+from larry.core.registry import register
+from larry.core.triggers import Activation, Deadline, Every, OnWrite, Triggers
 
 from fakes.noise import rng
 

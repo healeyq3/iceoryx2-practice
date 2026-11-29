@@ -1,0 +1,1 @@
+"""Safety nodes (kinds `safety.*`)."""

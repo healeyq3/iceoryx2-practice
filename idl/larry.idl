@@ -1,6 +1,6 @@
 // Larry's mission-unit messages: the single definition.
 // Subset of OMG IDL 4.2 (docs/idl.md). Regenerate the Python code with:
-//   uv run python -m larry.idl
+//   uv run larry gen
 // Frame: local, MAVLink LOCAL_NED without z (x north/forward, y east/right); m, m/s, s.
 module larry {
 

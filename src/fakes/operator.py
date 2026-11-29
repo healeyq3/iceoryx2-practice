@@ -8,10 +8,10 @@ with TEMPORARILY_REJECTED ("valid later", docs/mission.md §3) does not end the 
 
 from dataclasses import dataclass, field
 
-from larry.clock import Time
+from larry.core.clock import Time
 from larry.mavlink import dialect
 from larry.mavlink.codec import MISSION_UNIT, OPERATOR, MavMessage, pack, unpack
-from larry.clock import seconds
+from larry.core.clock import seconds
 from larry.mavlink.reliable import Outbox
 from larry.mavlink.translate import CommandAck, LarryStatus, LocalPosition, command_id, heartbeat, operator_params
 from larry.messages import Header, MavlinkFrame, OperatorCommand, OperatorCommandKind

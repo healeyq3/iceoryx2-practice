@@ -1,4 +1,4 @@
-"""Graph checks and fan-out (larry.graph), and port declaration checks (larry.ports)."""
+"""Graph checks and fan-out (larry.system.graph), and port declaration checks (larry.core.ports)."""
 
 from dataclasses import dataclass
 from typing import Annotated, final, override
@@ -6,11 +6,11 @@ from typing import Annotated, final, override
 import pytest
 from toys import AlarmLog, Brake, Client, Nothing, Phases, Raiser, Sensor, Server, Watch, WatchIn
 
-from larry.graph import EventService, Graph, GraphError, Instance, RequestService, StateService, StreamService, Target
+from larry.system.graph import EventService, Graph, GraphError, Instance, RequestService, StateService, StreamService, Target
 from larry.messages import Alarm, BrakeCommand, CommandVerdict, Distance, Mission, OperatorCommand
-from larry.node import AbstractNode
-from larry.ports import StateIn, StreamIn, input_ports
-from larry.triggers import Activation, OnWrite, Triggers
+from larry.core.node import AbstractNode
+from larry.core.ports import StateIn, StreamIn, input_ports
+from larry.core.triggers import Activation, OnWrite, Triggers
 
 BRAKE = {"distance": "distance", "brake": "brake", "alarms": "alarms"}
 SERVICES = {"distance": StreamService(Distance), "brake": StreamService(BrakeCommand), "alarms": EventService(Alarm)}

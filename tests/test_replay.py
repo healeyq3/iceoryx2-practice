@@ -6,13 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from larry.clock import NS_PER_S
-from larry.config import ConfigError, load
-from larry.runner import each_step
-from larry.launch import local_recorder
-from larry.recording import Recording
-from larry.replay import replay
-from larry.sim import local
+from larry.core.clock import NS_PER_S
+from larry.system.config import ConfigError, load
+from larry.runtime.runner import each_step
+from larry.runtime.launch import local_recorder
+from larry.record.recording import Recording
+from larry.record.replay import replay
+from larry.runtime.sim import local
 
 CONFIGS = Path(__file__).resolve().parent.parent / "configs"
 
@@ -35,12 +35,12 @@ def test_every_node_of_a_sim_run_replays_exactly(tmp_path: Path) -> None:
 def test_a_real_time_run_replays_exactly(tmp_path: Path) -> None:
     """Real time is not deterministic; its record is, so replay is exact."""
     run = subprocess.run(
-        [sys.executable, "-m", "larry.launch", "real", str(CONFIGS / "larry.toml"), "-O", str(CONFIGS / "sim.toml"),
+        [sys.executable, "-m", "larry.cli", "real", str(CONFIGS / "larry.toml"), "-O", str(CONFIGS / "sim.toml"),
          "--duration", "3", "--record", str(tmp_path)],
         cwd=tmp_path, capture_output=True, text=True, timeout=120, check=False,
     )  # fmt: skip
     assert run.returncode == 0, run.stdout + run.stderr
-    check = subprocess.run([sys.executable, "-m", "larry.replay", str(tmp_path)], capture_output=True, text=True, check=False)
+    check = subprocess.run([sys.executable, "-m", "larry.cli", "replay", str(tmp_path)], capture_output=True, text=True, check=False)
     assert check.returncode == 0, check.stdout + check.stderr
     assert check.stdout.count("identical") == 15, check.stdout
 

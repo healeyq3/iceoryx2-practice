@@ -12,13 +12,13 @@ period, and WakeAt for the next script entry or retry.
 from dataclasses import dataclass, field
 from typing import Annotated, final, override
 
-from larry.clock import Time, seconds
+from larry.core.clock import Time, seconds
 from larry.messages import MavlinkFrame
-from larry.node import AbstractNode
-from larry.nodes.cu_bridge import LINK_DEPTH
-from larry.ports import StreamIn, StreamOut, WakeAt
-from larry.registry import register
-from larry.triggers import Activation, Every, OnWrite, Triggers
+from larry.core.node import AbstractNode
+from larry.mavlink.codec import LINK_DEPTH
+from larry.core.ports import StreamIn, StreamOut, WakeAt
+from larry.core.registry import register
+from larry.core.triggers import Activation, Every, OnWrite, Triggers
 
 from fakes.operator import OperatorState, parse_script, step
 
@@ -53,7 +53,7 @@ class FakeOperator(AbstractNode[ScriptState, Inputs, Outputs]):
     heartbeat_s: float = 1.0
     name: str = "operator"
 
-    def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.abstract)
+    def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.core.abstract)
         _ = parse_script(self.script)  # a bad script fails at config load
 
     @override

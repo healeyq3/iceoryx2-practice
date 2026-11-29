@@ -1,4 +1,4 @@
-"""Configuration: TOML -> checked graph, overlays, artifact round trip (larry.config)."""
+"""Configuration: TOML -> checked graph, overlays, artifact round trip (larry.system.config)."""
 
 import json
 from pathlib import Path
@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 import toys  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers the test.* kinds
 
-from larry.config import ConfigError, load, load_artifact, merge, resolve
-from larry.graph import EventService, RequestService, StateService, StreamService
+from larry.system.config import ConfigError, load, load_artifact, merge, resolve
+from larry.system.graph import EventService, RequestService, StateService, StreamService
 from larry.messages import Alarm, CommandVerdict, Distance, Mission, OperatorCommand
 
 CONFIGS = Path(__file__).resolve().parent.parent / "configs"

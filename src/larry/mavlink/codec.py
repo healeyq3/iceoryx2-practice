@@ -9,13 +9,14 @@ One MAVLink frame per frame message (and per UDP datagram).
 
 from dataclasses import dataclass
 
-from larry.clock import Time
+from larry.core.clock import Time
 from larry.mavlink import dialect
 from larry.messages import Header, MavlinkFrame
 
 type MavMessage = dialect.MAVLink_message
 
 MAX_FRAME = 280  # MavlinkFrame.data
+LINK_DEPTH = 32  # frames a link input (a StreamIn of MavlinkFrame) buffers between two steps
 NS_PER_MS = 1_000_000
 MS_WRAP = 2**32  # time_boot_ms is uint32: it wraps after 49.7 days
 

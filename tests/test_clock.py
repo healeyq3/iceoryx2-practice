@@ -1,7 +1,7 @@
 import threading
 import time
 
-from larry.clock import NS_PER_S, MonotonicClock, Shutdown
+from larry.core.clock import NS_PER_S, MonotonicClock, Shutdown
 
 
 def test_shutdown_wakes_monotonic_sleep() -> None:

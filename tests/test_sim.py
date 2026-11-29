@@ -1,4 +1,4 @@
-"""The conductor (larry.sim) on the in-process harness: the semantics of docs/lockstep.md §5-7."""
+"""The conductor (larry.runtime.sim) on the in-process harness: the semantics of docs/lockstep.md §5-7."""
 
 import math
 from typing import Any
@@ -6,12 +6,12 @@ from typing import Any
 import pytest
 from toys import MS, Brake, Client, Echo, Phases, Raiser, Sensor, Server, Waker, Watch, AlarmLog
 
-from larry.graph import EventService, Graph, Instance, RequestService, StateService, StreamService
-from larry.runner import ContractError, StepRecord
+from larry.system.graph import EventService, Graph, Instance, RequestService, StateService, StreamService
+from larry.runtime.runner import ContractError, StepRecord
 from larry.messages import Alarm, BrakeCommand, CommandResult, CommandVerdict, Distance, Mission, OperatorCommand
-from larry.ports import Latest
-from larry.sim import Wave, ZeroDelayLoop, local
-from larry.triggers import START, Missed, Tick, Wrote
+from larry.core.ports import Latest
+from larry.runtime.sim import Wave, ZeroDelayLoop, local
+from larry.core.triggers import START, Missed, Tick, Wrote
 
 
 def run(graph: Graph, until_ns: int) -> tuple[list[StepRecord], list[Wave]]:

@@ -1,7 +1,7 @@
 # Overlay: the world outside the mission unit, in sim (about-larry.md §7).
 # The sim world writes the sensor-pipeline outputs; the fake control unit and
 # the fake operator talk MAVLink over link models (latency, jitter, loss).
-#   uv run python -m larry.launch sim configs/larry.toml -O configs/sim.toml --until 120
+#   uv run larry sim configs/larry.toml -O configs/sim.toml --until 120
 
 node_packages = ["fakes.nodes"]
 

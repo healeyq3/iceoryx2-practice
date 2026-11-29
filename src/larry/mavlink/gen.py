@@ -1,7 +1,7 @@
-"""MAVLink dialect XML -> Python (pymavlink's mavgen), like larry.idl for IDL.
+"""MAVLink dialect XML -> Python (pymavlink's mavgen), like larry.idl.generator for IDL.
 
-    uv run python -m larry.mavlink.gen            # regenerate src/larry/mavlink/dialect.py
-    uv run python -m larry.mavlink.gen --check    # exit 1 if it is out of date
+    uv run larry gen            # regenerate src/larry/mavlink/dialect.py
+    uv run larry gen --check    # exit 1 if it is out of date
 
 idl/larry_mavlink.xml includes minimal.xml. mavgen resolves includes relative
 to the including file, so the generator copies our XML and pymavlink's
@@ -45,20 +45,17 @@ def generate(source: Path) -> str:
         return HEADER.format(version=pymavlink.__version__) + out.read_text()
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate the Python MAVLink dialect from idl/larry_mavlink.xml.")
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="larry gen", description="Generate the Python MAVLink dialect from idl/larry_mavlink.xml.")
     parser.add_argument("source", nargs="?", type=Path, default=DEFAULT_SOURCE)
     parser.add_argument("-o", "--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--check", action="store_true", help="exit 1 if the output is out of date")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     code = generate(args.source)
     if args.check:
         if not args.output.exists() or args.output.read_text() != code:
-            sys.exit(f"{args.output} is out of date; run: uv run python -m larry.mavlink.gen")
+            sys.exit(f"{args.output} is out of date; run: uv run larry gen")
         return
     args.output.write_text(code)
     print(f"wrote {args.output}")
 
-
-if __name__ == "__main__":
-    main()

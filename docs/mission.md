@@ -7,19 +7,19 @@ Requirements: `about-larry.md` §2, §3, §5. How each node is triggered: `archi
 
 | Node (kind) | Decides | Module |
 |---|---|---|
-| `mission` (`mission.state_machine`) | the phase, the guidance authority, the verdict on each operator command | `larry.nodes.mission` |
-| `planner` (`guidance.straight_line_planner`) | the path: a straight line to the goal, when the goal changes | `larry.nodes.planner` |
-| `trajectory` (`guidance.trajectory`) | the velocity setpoint along the path, at 10 Hz | `larry.nodes.trajectory` |
-| `obstacle_fusion` (`perception.obstacle_fusion`) | the obstacle picture from ultrasonic and lidar | `larry.nodes.obstacle_fusion` |
-| `battery_monitor` (`health.battery_monitor`) | Alarm.BATTERY_LOW, once | `larry.nodes.battery_monitor` |
-| `emergency_brake` (`safety.emergency_brake`) | the brake, and Alarm.OBSTACLE_TOO_CLOSE | `larry.nodes.emergency_brake` |
+| `mission` (`mission.state_machine`) | the phase, the guidance authority, the verdict on each operator command | `larry.nodes.mission.state_machine` |
+| `planner` (`guidance.straight_line_planner`) | the path: a straight line to the goal, when the goal changes | `larry.nodes.guidance.planner` |
+| `trajectory` (`guidance.trajectory`) | the velocity setpoint along the path, at 10 Hz | `larry.nodes.guidance.trajectory` |
+| `obstacle_fusion` (`perception.obstacle_fusion`) | the obstacle picture from ultrasonic and lidar | `larry.nodes.perception.obstacle_fusion` |
+| `battery_monitor` (`health.battery_monitor`) | Alarm.BATTERY_LOW, once | `larry.nodes.health.battery_monitor` |
+| `emergency_brake` (`safety.emergency_brake`) | the brake, and Alarm.OBSTACLE_TOO_CLOSE | `larry.nodes.safety.emergency_brake` |
 
 All are pure step functions. The State inputs (`Latest[T]`) give each node the latest vehicle state, mission, path and obstacle picture; no node keeps copies of other nodes' values.
 The brake reads the raw ultrasonic samples at their own time t, so R-N-02 holds with no extra node in the path.
 
 ## 2 Phases and authority handover
 
-The phase table is `about-larry.md` §2. Each phase fixes the control unit's maneuver (`larry.nodes.mission.MANEUVER`):
+The phase table is `about-larry.md` §2. Each phase fixes the control unit's maneuver (`larry.nodes.mission.state_machine.MANEUVER`):
 
 | Phase | CU maneuver | Guidance authority | Ends when |
 |---|---|---|---|

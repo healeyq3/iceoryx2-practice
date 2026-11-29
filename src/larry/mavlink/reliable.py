@@ -22,7 +22,7 @@ bridge detects it with a Deadline trigger on its link input.
 
 from dataclasses import dataclass, replace
 
-from larry.clock import Duration, Time
+from larry.core.clock import Duration, Time
 from larry.mavlink.codec import Endpoint
 from larry.mavlink import dialect
 from larry.mavlink.translate import CommandAck, CommandLong, Params, ack_to, command_id, command_long, sender

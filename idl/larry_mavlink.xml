@@ -2,7 +2,7 @@
 <!--
   Larry's MAVLink dialect: the bridges' wire format (docs/bridges.md, about-larry.md R-I-01).
   Regenerate the Python code (src/larry/mavlink/dialect.py) with:
-    uv run python -m larry.mavlink.gen
+    uv run larry gen
 
   Three parts:
   1. minimal.xml (included, from pymavlink): HEARTBEAT.

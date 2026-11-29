@@ -7,7 +7,7 @@ Planned work with an order is in `roadmap.md`.
 
 ### E-01 Zero-copy ports (opt-in)
 
-**Now.** Readers get owned copies. Writers use `send_copy`. So the iceoryx2 transport copies once per write and once per reader (`larry/transports/iox.py`). Samples still go through shared memory, and nothing is serialized.
+**Now.** Readers get owned copies. Writers use `send_copy`. So the iceoryx2 transport copies once per write and once per reader (`larry/runtime/transports/iox.py`). Samples still go through shared memory, and nothing is serialized.
 
 **Cost (measured, iceoryx2 Ipc, 2026-11-28).**
 
@@ -21,7 +21,7 @@ A view costs the same for any size. A copy costs time proportional to size × re
 **Proposal.**
 - Read side: `StreamIn(..., borrow=True)`. The node gets views into shared memory. A view is valid only during `step`. The runner holds the samples during `step` and then releases them. A node that keeps a value in its state must copy it. A debug mode can wrap views and invalidate them after the step.
 - Write side: a loaned buffer that the node fills. This conflicts with "`step` returns its outputs as values", so it needs a design decision.
-- Recording and replay copy anyway (`larry.recording`).
+- Recording and replay copy anyway (`larry.record.recording`).
 - The memory transport must give the same semantics (views of its own buffers).
 
 **Trigger.** A node has a large payload (camera frame, point cloud), or many readers on one large stream.
@@ -48,7 +48,7 @@ A view costs the same for any size. A copy costs time proportional to size × re
 
 ### E-08 Install the `iox2` CLI
 
-`cargo install iceoryx2-cli --version 0.10.1` (match the Python package version). Useful for `iox2 service list/details` while a system runs. Its recorder (`iox2 service record`) records only what writers published (no events, no timing), so Larry records per node instead (`larry.recording`).
+`cargo install iceoryx2-cli --version 0.10.1` (match the Python package version). Useful for `iox2 service list/details` while a system runs. Its recorder (`iox2 service record`) records only what writers published (no events, no timing), so Larry records per node instead (`larry.record.recording`).
 
 ### E-09 Stub generator: re-verify after upgrades
 
@@ -67,7 +67,7 @@ Candidates: a Rust or C++ node (cross-language payloads via the IDL), or a talos
 | Item | Resolved by |
 |---|---|
 | E-02 ZMQ: more than one writer per service | ZeroMQ transport removed (one transport: iceoryx2) |
-| E-03 Request-response and shared-state ports | `RequestIn`/`ReplyOut`, `StateIn`/`StateOut` (`larry.ports`) |
+| E-03 Request-response and shared-state ports | `RequestIn`/`ReplyOut`, `StateIn`/`StateOut` (`larry.core.ports`) |
 | E-04 Brake latency vs lockstep (R-N-02) | zero logical delay with waves (`lockstep.md` §5; `tests/test_scenarios.py::test_the_brake_reacts_at_the_samples_own_time`) |
 | E-11 Service settings in the graph | `IoxServices` creates every service, sized from the graph, before any node starts |
 | E-12 Message timestamps | `Header` in every message (`idl/larry.idl`) |

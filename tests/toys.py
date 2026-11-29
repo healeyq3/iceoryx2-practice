@@ -4,10 +4,10 @@ import math
 from dataclasses import dataclass
 from typing import Annotated, final, override
 
-from larry.clock import Time
+from larry.core.clock import Time
 from larry.messages import Alarm, BrakeCommand, CommandResult, CommandVerdict, Distance, Header, Mission, OperatorCommand
-from larry.node import AbstractNode
-from larry.ports import (
+from larry.core.node import AbstractNode
+from larry.core.ports import (
     EventIn,
     EventOut,
     Incoming,
@@ -25,8 +25,8 @@ from larry.ports import (
     StreamOut,
     WakeAt,
 )
-from larry.registry import register
-from larry.triggers import Activation, Deadline, Every, OnWrite, Triggers
+from larry.core.registry import register
+from larry.core.triggers import Activation, Deadline, Every, OnWrite, Triggers
 
 MS = 1_000_000
 

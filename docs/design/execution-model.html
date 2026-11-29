@@ -282,7 +282,7 @@ t=1.279  shutdown</pre>
 <p>Consequences of the rule:</p>
 <ul>
 <li><b>One port, different reactions.</b> Two readers of <code>distance</code> decide separately: <code>emergency_brake</code> declares <code>OnWrite("distance")</code> and <code>Deadline("distance", 250&nbsp;ms)</code>, another node could read it without a trigger (a dashed edge in §4, as the planner does with <code>obstacle</code>). The sensor does not change.</li>
-<li><b>The source side has no choice to make.</b> The writer's runner notifies after every write to a port that has at least one <code>OnWrite</code> reader. The graph is fixed by the config, so <code>larry.config check</code> computes this set once. The node code never sees it.</li>
+<li><b>The source side has no choice to make.</b> The writer's runner notifies after every write to a port that has at least one <code>OnWrite</code> reader. The graph is fixed by the config, so <code>larry.system.config check</code> computes this set once. The node code never sees it.</li>
 <li><b>Request ports follow the same rule.</b> The server declares <code>OnWrite</code> on its request input. The client declares <code>OnWrite</code> (and, if it wants, <code>Deadline</code>) on its reply input, as in §3.3.</li>
 <li><b>The causality check (5.3) reads the receivers' declarations.</b> An edge writer&nbsp;&rarr;&nbsp;reader triggers only if the reader declared <code>OnWrite</code> on it.</li>
 </ul>
@@ -296,7 +296,7 @@ t=1.279  shutdown</pre>
 <li><b>Zero logical delay.</b> A write stamped (t, m) triggers its <code>OnWrite</code> readers at (t, m+1). So sensor&nbsp;&rarr;&nbsp;brake&nbsp;&rarr;&nbsp;cu_bridge all happen at the sensor's t, as on the vehicle, where the real compute time is microseconds. An optional per-node delay &delta;<sub>i</sub> &gt; 0 (a model of compute time) gives (t + &delta;<sub>i</sub>, 0) instead.</li>
 <li><b>Jacobi inside an instant.</b> All activations at one &tau; read the values as they were before &tau;, then all their writes take effect. The result does not depend on the order in which nodes run at &tau;. This is <code>lockstep.md</code>'s argument, applied per instant instead of per tick.</li>
 <li><b>Determinism.</b> Fix initial states, parameters, and external inputs. Then the sequence of activations, inputs, and outputs is unique. Each instant is a function of the earlier ones, and the set of next instants is fixed by the timers and the writes.</li>
-<li><b>Causality check (static).</b> A cycle of <code>OnWrite</code> edges with all &delta; = 0 would not advance time (infinite microsteps). <code>larry.config check</code> rejects it. A cycle is fine if one edge on it is read-only or has &delta; &gt; 0. Larry has two such cycles today: mission &rarr; <code>maneuver</code> &rarr; cu_bridge &rarr; <code>cu_status</code> &rarr; mission, and operator_bridge &rarr; request &rarr; mission &rarr; reply &rarr; operator_bridge. Neither loops in practice: cu_bridge writes <code>cu_status</code> only when a downlink frame arrives (link delay &gt; 0), and the operator bridge sends a request only for an uplink frame. A check on whole nodes cannot see this. So a node must be able to declare <b>which causes can write which outputs</b> (default: all). With that, both cycles pass the check (D8, in §9).</li>
+<li><b>Causality check (static).</b> A cycle of <code>OnWrite</code> edges with all &delta; = 0 would not advance time (infinite microsteps). <code>larry.system.config check</code> rejects it. A cycle is fine if one edge on it is read-only or has &delta; &gt; 0. Larry has two such cycles today: mission &rarr; <code>maneuver</code> &rarr; cu_bridge &rarr; <code>cu_status</code> &rarr; mission, and operator_bridge &rarr; request &rarr; mission &rarr; reply &rarr; operator_bridge. Neither loops in practice: cu_bridge writes <code>cu_status</code> only when a downlink frame arrives (link delay &gt; 0), and the operator bridge sends a request only for an uplink frame. A check on whole nodes cannot see this. So a node must be able to declare <b>which causes can write which outputs</b> (default: all). With that, both cycles pass the check (D8, in §9).</li>
 </ol>
 
 <h3>5.4 Which t does a real-time step get?</h3>
@@ -404,9 +404,9 @@ class Outputs:
 <!-- ====================================================================== -->
 <h2 id="plan">10 Migration plan on <code>main</code></h2>
 <ol>
-<li><b>Semantics first, in memory.</b> <code>Activation</code>, the trigger kinds, <code>StateIn/Out</code>, <code>RequestIn/Out</code> in <code>larry.ports</code>; the discrete-event runner (6.2) on the memory transport. Port the two existing nodes. Tests: determinism, Jacobi independence of node order, causality check, deadline and <code>wake_at</code> behaviour. Update <code>lockstep.md</code> to superdense time.</li>
+<li><b>Semantics first, in memory.</b> <code>Activation</code>, the trigger kinds, <code>StateIn/Out</code>, <code>RequestIn/Out</code> in <code>larry.core.ports</code>; the discrete-event runner (6.2) on the memory transport. Port the two existing nodes. Tests: determinism, Jacobi independence of node order, causality check, deadline and <code>wake_at</code> behaviour. Update <code>lockstep.md</code> to superdense time.</li>
 <li><b>iceoryx2 real-time runner</b> (6.1) with the WaitSet, our timer queue, and the shutdown fd; service creation from the graph (7). Test: the 01&ndash;04 demo behaviours through Larry nodes; wake latency.</li>
-<li><b>Config:</b> triggers in TOML, checked; causality check in <code>larry.config check</code>.</li>
+<li><b>Config:</b> triggers in TOML, checked; causality check in <code>larry.system.config check</code>.</li>
 <li><b>Bring the branch's features back one by one</b> on the new model: sim world and fakes, mission, planner, fusion, bridges, then the cross-process round protocol (6.3), then recording and replay per activation. Each one is a reviewed step, not a subagent sprint.</li>
 </ol>
 

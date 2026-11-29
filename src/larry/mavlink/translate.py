@@ -17,7 +17,7 @@ through `time_boot_ms` (codec.to_ms / from_ms): millisecond resolution.
 
 import math
 
-from larry.clock import Time
+from larry.core.clock import Time
 from larry.mavlink import dialect
 from larry.mavlink.codec import Endpoint, MavMessage, from_ms, to_ms
 from larry.messages import (

@@ -6,7 +6,7 @@ import pytest
 
 from fakes.nodes.link import Inputs as LinkIn
 from fakes.nodes.link import Link
-from larry.clock import NS_PER_S
+from larry.core.clock import NS_PER_S
 from larry.mavlink.codec import to_frame
 from larry.messages import (
     Alarm,
@@ -21,15 +21,15 @@ from larry.messages import (
     Phase,
     VehicleState,
 )
-from larry.nodes.emergency_brake import BrakeState, EmergencyBrake
-from larry.nodes.emergency_brake import Inputs as BrakeIn
-from larry.nodes.mission import MissionState, Seen, judge
-from larry.nodes.obstacle_fusion import Inputs as FusionIn
-from larry.nodes.obstacle_fusion import ObstacleFusion, Samples
-from larry.nodes.trajectory import Inputs as TrajIn
-from larry.nodes.trajectory import Trajectory, along
-from larry.ports import Latest
-from larry.triggers import START, Activation, Cause, Missed, Tick, Wrote
+from larry.nodes.safety.emergency_brake import BrakeState, EmergencyBrake
+from larry.nodes.safety.emergency_brake import Inputs as BrakeIn
+from larry.nodes.mission.state_machine import MissionState, Seen, judge
+from larry.nodes.perception.obstacle_fusion import Inputs as FusionIn
+from larry.nodes.perception.obstacle_fusion import ObstacleFusion, Samples
+from larry.nodes.guidance.trajectory import Inputs as TrajIn
+from larry.nodes.guidance.trajectory import Trajectory, along
+from larry.core.ports import Latest
+from larry.core.triggers import START, Activation, Cause, Missed, Tick, Wrote
 
 S = NS_PER_S
 

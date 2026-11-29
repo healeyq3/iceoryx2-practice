@@ -7,12 +7,12 @@ import sys
 import pytest
 
 from larry import messages
-from larry.idl import DEFAULT_OUTPUT, DEFAULT_SOURCE, IdlError, generate_python, layouts, parse, schema_hashes
-from larry.message import Message
+from larry.idl.generator import DEFAULT_OUTPUT, DEFAULT_SOURCE, IdlError, generate_python, layouts, parse, schema_hashes
+from larry.core.message import Message
 
 
 def test_generated_messages_are_fresh() -> None:
-    result = subprocess.run([sys.executable, "-m", "larry.idl", "--check"], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, "-m", "larry.cli", "gen", "--check"], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
 

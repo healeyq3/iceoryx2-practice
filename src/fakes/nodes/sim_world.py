@@ -22,13 +22,13 @@ import math
 from dataclasses import dataclass, replace
 from typing import Annotated, Final, final, override
 
-from larry.clock import NS_PER_S, Time, seconds
-from larry.geometry import Vec, vec
+from larry.core.clock import NS_PER_S, Time, seconds
+from larry.nodes.guidance.geometry import Vec, vec
 from larry.messages import Actuation, Battery, Distance, Header, VehicleState
-from larry.node import AbstractNode
-from larry.ports import StateOut, StreamIn, StreamOut
-from larry.registry import register
-from larry.triggers import Activation, Every, Triggers
+from larry.core.node import AbstractNode
+from larry.core.ports import StateOut, StreamIn, StreamOut
+from larry.core.registry import register
+from larry.core.triggers import Activation, Every, Triggers
 
 from fakes.noise import rng
 
@@ -80,7 +80,7 @@ class SimWorld(AbstractNode[World, Inputs, Outputs]):
     seed: int = 0
     name: str = "sim_world"
 
-    def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.abstract)
+    def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.core.abstract)
         if self.start_x_m >= self.wall_x_m:
             raise ValueError(f"{self.name}: start_x_m ({self.start_x_m}) must be before the wall ({self.wall_x_m})")
 
