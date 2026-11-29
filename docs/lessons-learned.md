@@ -69,3 +69,13 @@ In a free-running `group` process, the nodes read their inputs one after another
 - An agent that was stopped mid-task left uncommitted, broken work (a `--record` flag read but never declared). Agents must commit work in progress often.
 - Agent reports were mostly accurate, but one reported tick number did not match a rerun (192 vs 205). Verify claims before relying on them.
 - A brief's preferences become the design. State constraints, not preferred shortcuts (§1).
+
+## 10 The event-driven branch (`event-driven`)
+
+- **No arbitrary parameters.** A first model added a logical delay δ per hop to order the steps inside an instant. It was rejected: nothing physical justifies a δ. Ordering is the runner's job (waves); only links have a real delay, and a link-model node carries it.
+- **One node per process removes a class of bugs.** There is one runtime per node. The in-process sim is kept only as a test harness, and a test checks that it gives the same records as the 15-process sim.
+- **Canonical text needs sorted sets.** `repr(frozenset)` order depends on string hashing, which changes per process. The first cross-process comparison failed on that alone (`Activation.__repr__` sorts its causes).
+- **iceoryx2 defaults are small.** A subscriber buffer holds 2 samples and a service a few nodes. Creating every service from the graph, sized from it, turned silent drops into startup errors.
+- **iceoryx2 builders are consumed.** Calling a setter on a builder that was already used panics in Rust. Always chain.
+- **A complete base config needs `external` services.** On the vehicle, drivers write the sensor and link services. Marking them is better than weakening the "every read service has a writer" check.
+- **Typed fields at the source.** The IDL generator now declares each field's type, so strict typing is clean without casts in the nodes (§8).

@@ -15,4 +15,4 @@ Working notes for this branch (kept current; read `docs/architecture.md` for the
 2. [x] iceoryx2 transport (4 kinds), real-time host (WaitSet), launcher (services first, one process per node), RemoteHost. Test: cross-process sim == in-process sim.
 3. [x] IDL + MAVLink + real nodes (brake, fusion, battery monitor, mission, planner, trajectory, cu_bridge, operator_bridge) + fakes (sim world, control unit, operator, link). Full-mission scenario test.
 4. [x] Recording and replay.
-5. [ ] Docs: architecture.md (pickup guide), lockstep.md (waves), lessons-learned, design note banner.
+5. [x] Docs: architecture.md (pickup guide), lockstep.md (waves), lessons-learned, design note banner.

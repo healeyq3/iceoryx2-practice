@@ -99,9 +99,8 @@ Rates are toy defaults. Change them freely.
   It does not route data.
 - Run as much real software as possible in sim.
   The subsystems talk over their real links: MAVLink between computers, iceoryx2 inside the MU.
-- Every cross-component message carries its tick index.
-  Each sender emits an end-of-tick marker on each link, also on ticks with no data.
-  A receiver starts tick $k$ only when it has the tick $k-1$ marker from each upstream link.
+- Every step is stamped with its logical time, and the external runner releases each instant only when every process has committed the previous one (`lockstep.md` §7).
+  (This replaced the first design, end-of-tick markers on every link; `lessons-learned.md` §3.)
 - The lossy operator link is emulated with a seeded random generator, so lockstep runs stay reproducible.
 - Libraries: `pymavlink`. Common MAVLink messages where possible, plus a small custom dialect.
 

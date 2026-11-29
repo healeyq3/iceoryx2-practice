@@ -1,17 +1,18 @@
 # Roadmap
 
-Deferred work with no fixed step: `enhancements.md`.
+Deferred work with no fixed step: `enhancements.md`. The current design: `architecture.md`.
 
 | Step | Work | Status |
 |---|---|---|
-| 0 | Tutorial programs run. Package layout. iceoryx2 stubs. (Tutorial code removed after step 3; see git history at `4d07163`.) | done |
-| 1 | Clocks (`larry.clock`): injected time, fixed-rate schedule, shutdown. | done |
-| 2 | Ports, runners, transports (in-memory, iceoryx2, ZeroMQ with end-of-tick markers). | done |
-| 3b | Graph spec (`larry.graph`, `larry.system`): nodes declare port names and types; the graph wires ports to services and checks the system. `Graph.replace` swaps a node for an adapter. Typed events (IntEnum). | done |
-| 3a | Message IDL: compare an OMG IDL subset with FlatBuffers on the real messages; generate `messages.py`. MAVLink XML is a third IDL (`pymavlink`). | done (`docs/idl.md`, `larry.idl`) |
-| 3c | Configuration (`docs/config.md`): TOML base + overlays, node registry, check → artifact → run pipeline. Tutorial code removed. `step` parameters positional-only. | done |
-| 4 | The outside world: fake control unit + sim world (dynamics, sensor-pipeline outputs), fake operator (`src/fakes/`); MAVLink bridges (operator link with ack + retry). Free-running first. | next |
-| 5 | Mission logic: state machine (phases, authority handover), straight-line planner and trajectory, obstacle fusion, battery low → return to base. Likely needs E-03. | |
-| 6 | Lockstep across processes and computers: external runner; end-of-tick markers over iceoryx2 (inside the MU) and MAVLink (outside). Decide E-04. | |
-| 7 | Recording: `iox2 service record` vs MCAP; record tick inputs. Needs E-08. | |
-| 8 | Replay: a replayer replaces the bridges; bit-for-bit output check. | |
+| 0 | Tutorial programs run. Package layout. iceoryx2 stubs. | done |
+| 1 | Clocks (`larry.clock`): injected time, shutdown. | done |
+| 2 | Ports and transports (in-memory, iceoryx2). | done; redone on `event-driven` |
+| 3a | Message IDL: OMG IDL subset; generate `messages.py` (typed fields). MAVLink XML for the bridges. | done (`docs/idl.md`) |
+| 3b | Graph spec: nodes declare ports; the graph wires them to services and checks the system. | done |
+| 3c | Configuration: TOML base + overlays, node registry, check → artifact → run. | done (`docs/config.md`) |
+| 4–8 | First pass on branch `step-4-outside-world`: outside world, mission logic, lockstep across processes, recording, replay. Not merged. | learned from (`lessons-learned.md`) |
+| E1 | Event-driven core: four port kinds, triggers, `Schedule`, hosts, the conductor (waves). | done on `event-driven` |
+| E2 | iceoryx2 for all kinds, real-time loop, launcher (one process per node), sim across processes. | done on `event-driven` |
+| E3 | The real nodes and the fakes; scenarios. | done on `event-driven` |
+| E4 | Recording and replay per node; what-if. | done on `event-driven` |
+| E5 | UDP adapter for the links; interactive operator; timer lag in real time. | next (`architecture.md` §8) |
