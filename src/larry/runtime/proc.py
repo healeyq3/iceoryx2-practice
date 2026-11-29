@@ -27,6 +27,7 @@ from larry.system.config import load_artifact
 from larry.system.graph import Instance
 from larry.runtime.runner import NodeRunner, OnStep, StepRecord, each_step
 from larry.core.ports import EventIn, ReplyIn, RequestIn, StateIn, StreamIn
+from larry.runtime.latency import request_prompt_timers
 from larry.runtime.realtime import run_realtime
 from larry.record.recording import Recorder
 from larry.runtime.remote import serve
@@ -129,6 +130,7 @@ def main() -> None:
             serve(runner, commands, answers)
         return
     services, ports_of = watched(instance)
+    request_prompt_timers()  # macOS timer coalescing: up to 5 ms late without it (larry.runtime.latency)
     stats = run_realtime(runner, transport.waiter(services, shutdown.fileno()), clock, shutdown, ports_of)
     print(f"{instance.name}: {stats.steps} steps, {stats.missed_ticks} missed ticks, max lag {stats.max_lag / 1e6:.2f} ms", flush=True)
 
