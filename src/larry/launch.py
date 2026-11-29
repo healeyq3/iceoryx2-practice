@@ -45,13 +45,13 @@ def write_artifact(cfg: Resolved, directory: Path = BUILD) -> Path:
     return path
 
 
-def node_argv(name: str, artifact: Path, prefix: str, imports: list[str], trace_dir: Path | None, quiet: bool) -> list[str]:
+def node_argv(name: str, artifact: Path, prefix: str, imports: list[str], trace_dir: Path | None, show: bool) -> list[str]:
     """The larry.proc arguments for one node."""
     argv = [name, "--resolved", str(artifact), "--prefix", prefix, *(f"--import={m}" for m in imports)]
     if trace_dir is not None:
         argv += ["--trace", str(trace_dir / f"{name}.trace")]
-    if quiet:
-        argv.append("--quiet")
+    if show:
+        argv.append("--show")
     return argv
 
 
@@ -94,11 +94,13 @@ def run_real(cfg: Resolved, argv: dict[str, list[str]], prefix: str, duration_s:
     del services
 
 
-def local_printer() -> OnStep:
-    """One printer per node, for the in-process harness."""
+def local_printer(nodes: set[str]) -> OnStep:
+    """One printer per shown node, for the in-process harness."""
     printers: dict[str, OnStep] = {}
 
     def show(r: StepRecord) -> None:
+        if r.node not in nodes:
+            return
         if r.node not in printers:
             printers[r.node] = printer(r.node, 0)
         printers[r.node](r)
@@ -116,7 +118,7 @@ def main() -> None:
     parser.add_argument("--local", action="store_true", help="sim: in this process, memory bus (test harness)")
     parser.add_argument("--trace-dir", type=Path, help="each node appends its step records to DIR/<node>.trace")
     parser.add_argument("--import", dest="imports", action="append", default=[], help="extra node-kind modules")
-    parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--show", action="append", default=[], metavar="NODE", help="print NODE's steps that write something (repeatable)")
     args = parser.parse_args()
 
     for module in args.imports:
@@ -129,7 +131,7 @@ def main() -> None:
 
     until_ns = int(args.until * NS_PER_S)
     if args.mode == "sim" and args.local:
-        sim = local(cfg.graph, on_step=None if args.quiet else local_printer())
+        sim = local(cfg.graph, on_step=local_printer(set(args.show)))
         sim.run_until(until_ns)
         print(f"sim (local): done at t={sim.t / NS_PER_S:.3f}s")
         return
@@ -138,7 +140,7 @@ def main() -> None:
     artifact = write_artifact(cfg)
     if args.trace_dir is not None:
         args.trace_dir.mkdir(parents=True, exist_ok=True)
-    argv = {i.name: node_argv(i.name, artifact, prefix, args.imports, args.trace_dir, args.quiet) for i in cfg.graph.instances}
+    argv = {i.name: node_argv(i.name, artifact, prefix, args.imports, args.trace_dir, i.name in args.show) for i in cfg.graph.instances}
     if args.mode == "sim":
         run_sim(cfg, argv, prefix, until_ns)
     else:

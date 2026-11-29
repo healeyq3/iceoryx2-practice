@@ -1,0 +1,8 @@
+# Overlay on sim.toml: start at 25 % charge, draining with distance.
+# The battery monitor raises BATTERY_LOW on the way; the mission returns to base.
+[overlay]
+requires = ["sim.toml"]
+
+[nodes.sim_world.params]
+battery_initial = 0.25
+battery_drain_per_m = 0.004

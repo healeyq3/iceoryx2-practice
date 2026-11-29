@@ -34,6 +34,11 @@ type Duration = int
 NS_PER_S = 1_000_000_000
 
 
+def seconds(s: float) -> Duration:
+    """Seconds (a config value) -> nanoseconds."""
+    return round(s * NS_PER_S)
+
+
 class AbstractClock(Module, abc.ABC):
     """A source of time. The epoch is arbitrary and fixed per instance."""
 

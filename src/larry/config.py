@@ -15,6 +15,7 @@ implementation's params mean nothing to a different implementation).
 
 import argparse
 import copy
+import importlib
 import dataclasses
 import hashlib
 import json
@@ -32,6 +33,10 @@ from larry.graph import EventService, Graph, GraphError, Instance, RequestServic
 from larry.registry import kinds
 
 ARTIFACT_FORMAT = 1
+
+# Packages whose node kinds a config may use (`node_packages = [...]`). An
+# allowlist: a config cannot import arbitrary code. larry.nodes is always in.
+NODE_PACKAGES = ("larry.nodes", "fakes.nodes")
 
 type Table = dict[str, Any]
 
@@ -94,17 +99,23 @@ def _message(where: str, name: object) -> type[Message]:
 
 
 def _services(data: Table) -> dict[str, Service]:
-    """[services] name = { stream = T } | { state = T } | { event = E } | { request = Q, reply = R }"""
+    """[services] name = { stream = T } | { state = T } | { event = E } | { request = Q, reply = R }
+
+    Streams and states may add `external = true`: a driver outside the graph writes them.
+    """
     out: dict[str, Service] = {}
     for name, spec in _table("services", data.get("services", {})).items():
         where = f"services.{name}"
         spec = _table(where, spec)
-        _expect_keys(where, spec, {"stream", "state", "event", "request", "reply"})
-        match sorted(spec):
+        _expect_keys(where, spec, {"stream", "state", "event", "request", "reply", "external"})
+        external = spec.get("external", False)
+        if not isinstance(external, bool) or (external and not ({"stream", "state"} & set(spec))):
+            raise ConfigError(f"{where}.external: true or false, on a stream or state service only")
+        match sorted(k for k in spec if k != "external"):
             case ["stream"]:
-                out[name] = StreamService(_message(f"{where}.stream", spec["stream"]))
+                out[name] = StreamService(_message(f"{where}.stream", spec["stream"]), external)
             case ["state"]:
-                out[name] = StateService(_message(f"{where}.state", spec["state"]))
+                out[name] = StateService(_message(f"{where}.state", spec["state"]), external)
             case ["event"]:
                 if spec["event"] not in messages.EVENT_REGISTRY:
                     raise ConfigError(f"{where}.event: unknown enum {spec['event']!r}; known: {sorted(messages.EVENT_REGISTRY)}")
@@ -201,7 +212,12 @@ class Resolved:
 
 
 def resolve(data: Table, sources: tuple[str, ...] = ()) -> Resolved:
-    _expect_keys("config", data, {"services", "nodes"})
+    _expect_keys("config", data, {"services", "nodes", "node_packages"})
+    packages: object = data.get("node_packages", [])
+    if not isinstance(packages, list) or any(p not in NODE_PACKAGES for p in cast(list[object], packages)):
+        raise ConfigError(f"node_packages: a list from {list(NODE_PACKAGES)}, got {packages!r}")
+    for package in cast(list[str], packages):
+        _ = importlib.import_module(package)
     try:
         graph = Graph(_services(data), _instances(data))
     except GraphError as e:
@@ -211,17 +227,46 @@ def resolve(data: Table, sources: tuple[str, ...] = ()) -> Resolved:
     return Resolved(data, graph, sources)
 
 
+def _with_requirements(paths: tuple[Path, ...]) -> list[Path]:
+    """The files in load order: each overlay's `[overlay] requires` (relative to it) before it, once each."""
+    out: list[Path] = []
+
+    def add(path: Path, chain: tuple[Path, ...]) -> None:
+        path = path.resolve()
+        if path in chain:
+            raise ConfigError(f"{path}: overlays require each other in a loop")
+        if path in out:
+            return
+        overlay = _as_table(_read(path).get("overlay")) or {}
+        _expect_keys(f"{path}: overlay", overlay, {"requires"})
+        requires: object = overlay.get("requires", [])
+        if not isinstance(requires, list):
+            raise ConfigError(f"{path}: overlay.requires must be a list of file names")
+        for name in cast(list[object], requires):
+            add(path.parent / str(name), (*chain, path))
+        out.append(path)
+
+    for p in paths:
+        add(p, ())
+    return out
+
+
+def _read(path: Path) -> Table:
+    try:
+        return tomllib.loads(path.read_text())
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path}: {e}") from e
+
+
 def load(base: Path, *overlays: Path, override: Mapping[str, Any] | None = None) -> Resolved:
-    """Load a base TOML, apply overlays in order, then an optional in-code override."""
+    """Load a base TOML, apply overlays in order (each after the files it requires), then an optional override."""
     data: Table = {}
-    for path in (base, *overlays):
-        try:
-            data = merge(data, tomllib.loads(path.read_text()))
-        except tomllib.TOMLDecodeError as e:
-            raise ConfigError(f"{path}: {e}") from e
+    files = _with_requirements((base, *overlays))
+    for path in files:
+        data = merge(data, {k: v for k, v in _read(path).items() if k != "overlay"})
     if override:
         data = merge(data, override)
-    return resolve(data, tuple(str(p) for p in (base, *overlays)))
+    return resolve(data, tuple(str(p) for p in files))
 
 
 def load_artifact(path: Path) -> Resolved:

@@ -1,0 +1,7 @@
+# Overlay on sim.toml: a wall at 25 m, before the task at 40 m.
+# The trajectory slows for it; the emergency brake stops Larry at 5 m (CONTROLLED_STOP).
+[overlay]
+requires = ["sim.toml"]
+
+[nodes.sim_world.params]
+wall_x_m = 25.0

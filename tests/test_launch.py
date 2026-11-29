@@ -30,7 +30,7 @@ def launch(*args: str) -> subprocess.CompletedProcess[str]:
 def test_sim_across_processes_equals_in_process(tmp_path: Path) -> None:
     import toys  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers test.* kinds here too
 
-    result = launch("sim", "--until", "1.0", "--quiet", "--trace-dir", str(tmp_path))
+    result = launch("sim", "--until", "1.0", "--trace-dir", str(tmp_path))
     assert result.returncode == 0, result.stdout + result.stderr
 
     expected: dict[str, list[str]] = defaultdict(list)
@@ -45,7 +45,7 @@ def test_sim_across_processes_equals_in_process(tmp_path: Path) -> None:
 
 
 def test_real_time_runs_and_the_brake_engages() -> None:
-    result = launch("real", "--duration", "1.5")
+    result = launch("real", "--duration", "1.5", "--show", "brake")
     out = result.stdout + result.stderr
     assert result.returncode == 0, out
     assert "engaged=True" in out, out

@@ -1,0 +1,86 @@
+"""Link model: one direction of a MAVLink link, between two computers (sim only).
+
+On the vehicle a link is UDP; in sim, this node stands in for it. A frame
+written to `tx` at t arrives on `rx` at t + latency + jitter, unless it is
+lost. Latency, jitter and loss are physical properties of the link (config
+values), and the draws are seeded (fakes.noise), so a sim run is
+reproducible. Jitter can reorder frames, as UDP can.
+
+Triggers: each frame written (OnWrite tx), and WakeAt for the next delivery.
+"""
+
+from dataclasses import dataclass
+from typing import Annotated, Final, final, override
+
+from larry.clock import Time, seconds
+from larry.messages import MavlinkFrame
+from larry.node import AbstractNode
+from larry.ports import StreamIn, StreamOut, WakeAt
+from larry.registry import register
+from larry.triggers import Activation, OnWrite, Triggers
+
+from fakes.noise import rng
+
+LINK_NOISE: Final = 7  # noise stream id (fakes.noise)
+DEPTH: Final = 64
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Inputs:
+    tx: Annotated[tuple[MavlinkFrame, ...], StreamIn(MavlinkFrame, depth=DEPTH)]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Outputs:
+    rx: Annotated[tuple[MavlinkFrame, ...], StreamOut(MavlinkFrame)] = ()
+    wake: Annotated[Time | None, WakeAt()] = None
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class InFlight:
+    arrives: Time
+    n: int  # order of sending: ties keep it
+    frame: MavlinkFrame
+
+
+@register("fake.link")
+@final
+@dataclass(frozen=True, slots=True)
+class Link(AbstractNode[tuple[tuple[InFlight, ...], int], Inputs, Outputs]):
+    """State: the frames in flight, sorted by arrival; and the count of frames sent."""
+
+    latency_s: float = 0.005
+    jitter_s: float = 0.0
+    loss: float = 0.0  # probability that a frame is lost
+    seed: int = 0
+    name: str = "link"
+
+    def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.abstract)
+        if not 0.0 <= self.loss < 1.0 or self.latency_s <= 0.0 or self.jitter_s < 0.0:
+            raise ValueError(f"{self.name}: need 0 <= loss < 1, latency_s > 0, jitter_s >= 0")
+
+    @override
+    def init(self) -> tuple[tuple[InFlight, ...], int]:
+        return (), 0
+
+    @override
+    def triggers(self) -> Triggers:
+        return (OnWrite("tx"),)
+
+    @override
+    def step(self, state: tuple[tuple[InFlight, ...], int], inputs: Inputs, act: Activation, /) -> tuple[tuple[tuple[InFlight, ...], int], Outputs]:
+        flying, sent = list(state[0]), state[1]
+        for frame in inputs.tx:
+            r = rng(self.seed, LINK_NOISE, act.t, sent)
+            lost = r.random() < self.loss
+            delay = seconds(self.latency_s + self.jitter_s * r.random())
+            if not lost:
+                flying.append(InFlight(act.t + delay, sent, frame))
+            sent += 1
+        flying.sort(key=lambda f: (f.arrives, f.n))
+        arrived = tuple(f.frame for f in flying if f.arrives <= act.t)
+        rest = tuple(f for f in flying if f.arrives > act.t)
+        return (rest, sent), Outputs(arrived, rest[0].arrives if rest else None)

@@ -11,7 +11,7 @@ Checks:
 - Stream and State: exactly one writer. Event: one or more writers.
   Request: exactly one server (RequestIn + ReplyOut on the same service);
   every client wires RequestOut + ReplyIn to the same service;
-- every read service has a writer;
+- every read service has a writer (or is `external`: written by a driver outside the graph);
 - no node reads a service it writes;
 - instance names are unique.
 
@@ -51,12 +51,15 @@ from larry.ports import (
 @dataclass(frozen=True, slots=True)
 class StreamService:
     type: type[Message]
+    external: bool = False
+    """Written outside the graph (a driver or link adapter on the vehicle): no writer needed."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class StateService:
     type: type[Message]
+    external: bool = False
 
 
 @final
@@ -223,8 +226,10 @@ class Graph:
             if isinstance(service, RequestService) and len(servers.get(service_name, [])) > 1:
                 raise GraphError(f"service {service_name!r} has servers {servers[service_name]}; a request service has one")
         for service_name, rs in readers.items():
-            if service_name not in writers:
-                raise GraphError(f"service {service_name!r} is read by {rs} but nothing writes it")
+            service = self.services[service_name]
+            external = isinstance(service, (StreamService, StateService)) and service.external
+            if service_name not in writers and not external:
+                raise GraphError(f"service {service_name!r} is read by {rs} but nothing writes it (external = true if a driver does)")
         for inst in self.instances:
             for port, spec in inst.outputs.items():
                 if isinstance(spec, RequestOut) and inst.service(port) not in servers:

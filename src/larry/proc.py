@@ -9,8 +9,9 @@ monotonic clock (larry.realtime) until SIGINT/SIGTERM. Sim: the conductor
 drives it over the --control pipes (larry.remote); the process never reads a
 clock.
 
---trace FILE appends one line per step (repr of the step record), for tests
-that compare runs. --import MODULE imports extra node kinds (test nodes).
+--show prints the steps that write something. --trace FILE appends one line
+per step (repr of the step record), for tests that compare runs.
+--import MODULE imports extra node kinds (test nodes).
 """
 
 import argparse
@@ -90,7 +91,7 @@ def main() -> None:
     parser.add_argument("--prefix", required=True, help="iceoryx2 service name prefix (from the launcher)")
     parser.add_argument("--control", help="R,W pipe fds from the sim conductor")
     parser.add_argument("--trace", type=Path)
-    parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--show", action="store_true", help="print this node's steps that write something")
     parser.add_argument("--import", dest="imports", action="append", default=[])
     args = parser.parse_args()
     for module in args.imports:
@@ -104,7 +105,7 @@ def main() -> None:
     hooks: list[OnStep] = []
     if args.trace:
         hooks.append(tracer(args.trace))
-    if not args.quiet:
+    if args.show:
         hooks.append(printer(instance.name, 0 if sim else clock.now()))  # sim: t is logical, from 0
 
     def on_step(r: StepRecord) -> None:

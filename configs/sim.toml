@@ -1,0 +1,51 @@
+# Overlay: the world outside the mission unit, in sim (about-larry.md §7).
+# The sim world writes the sensor-pipeline outputs; the fake control unit and
+# the fake operator talk MAVLink over link models (latency, jitter, loss).
+#   uv run python -m larry.launch sim configs/larry.toml -O configs/sim.toml --until 120
+
+node_packages = ["fakes.nodes"]
+
+[services]
+actuation      = { stream = "larry::Actuation" }
+truth          = { state = "larry::VehicleState" }
+cu_uplink_rx   = { stream = "larry::MavlinkFrame" }   # at the control unit
+cu_downlink_tx = { stream = "larry::MavlinkFrame" }
+operator_tx    = { stream = "larry::MavlinkFrame" }   # at the operator
+operator_rx    = { stream = "larry::MavlinkFrame" }
+
+[nodes.sim_world]
+kind   = "fake.sim_world"
+params = { wall_x_m = 60.0, seed = 1 }
+wiring = { actuation = "actuation", ultrasonic = "ultrasonic", lidar = "lidar", battery = "battery", truth = "truth" }
+
+[nodes.control_unit]
+kind   = "fake.control_unit"
+params = { seed = 2 }
+wiring = { uplink = "cu_uplink_rx", truth = "truth", downlink = "cu_downlink_tx", actuation = "actuation" }
+
+[nodes.operator]
+kind   = "fake.operator"
+params = { script = "1.0 start_up; 1.5 task 40 0; 2.0 leave_base; 45.0 unload_done" }
+wiring = { downlink = "operator_rx", uplink = "operator_tx" }
+
+# Control-unit link: short and clean (both computers are on the vehicle).
+[nodes.cu_up]
+kind   = "fake.link"
+params = { latency_s = 0.002, seed = 11 }
+wiring = { tx = "cu_uplink", rx = "cu_uplink_rx" }
+
+[nodes.cu_down]
+kind   = "fake.link"
+params = { latency_s = 0.002, seed = 12 }
+wiring = { tx = "cu_downlink_tx", rx = "cu_downlink" }
+
+# Operator link: lossy, high latency (R-I-02).
+[nodes.operator_up]
+kind   = "fake.link"
+params = { latency_s = 0.15, jitter_s = 0.1, loss = 0.2, seed = 13 }
+wiring = { tx = "operator_tx", rx = "operator_uplink" }
+
+[nodes.operator_down]
+kind   = "fake.link"
+params = { latency_s = 0.15, jitter_s = 0.1, loss = 0.2, seed = 14 }
+wiring = { tx = "operator_downlink", rx = "operator_rx" }

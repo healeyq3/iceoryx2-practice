@@ -1,0 +1,85 @@
+"""Obstacle fusion: one obstacle picture from the ultrasonic sensor and the lidar.
+
+The picture is the nearest reading over the *fresh* sources (sample age at
+most `max_age_s`): a conservative minimum. inf: nothing in range. NaN: no
+fresh source (unknown, not clear). The header stamp is the oldest sample used
+(an estimate carries the time of its data).
+
+Triggers: each new sample of either sensor, and a Deadline on each, so the
+picture goes to NaN when the sensors go silent, not only at the next sample.
+The latest sample of each source is this node's own state: fusing two
+asynchronous streams needs it.
+"""
+
+import math
+from dataclasses import dataclass
+from typing import Annotated, Final, final, override
+
+from larry.clock import Duration, Time, seconds
+from larry.messages import Distance, Header, Obstacle
+from larry.node import AbstractNode
+from larry.ports import StateOut, StreamIn
+from larry.registry import register
+from larry.triggers import Activation, Deadline, OnWrite, Triggers
+
+ULTRASONIC: Final = 1
+LIDAR: Final = 2
+
+
+def fuse(readings: list[tuple[int, Distance | None]], t: Time, max_age: Duration) -> Obstacle:
+    fresh = [(bit, d) for bit, d in readings if d is not None and t - d.header.stamp_ns <= max_age]
+    if not fresh:
+        return Obstacle(Header(t), math.nan, 0)
+    return Obstacle(
+        Header(min(d.header.stamp_ns for _, d in fresh)),
+        min(d.distance_m for _, d in fresh),
+        sum(bit for bit, _ in fresh),
+    )
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Inputs:
+    ultrasonic: Annotated[tuple[Distance, ...], StreamIn(Distance)]
+    lidar: Annotated[tuple[Distance, ...], StreamIn(Distance)]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Outputs:
+    obstacle: Annotated[Obstacle | None, StateOut(Obstacle)] = None
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Samples:
+    ultrasonic: Distance | None = None
+    lidar: Distance | None = None
+
+
+@register("perception.obstacle_fusion")
+@final
+@dataclass(frozen=True, slots=True)
+class ObstacleFusion(AbstractNode[Samples, Inputs, Outputs]):
+    max_age_s: float = 0.25  # 2.5 periods at 10 Hz
+    name: str = "obstacle_fusion"
+
+    @override
+    def init(self) -> Samples:
+        return Samples()
+
+    @override
+    def triggers(self) -> Triggers:
+        age = seconds(self.max_age_s)
+        return (OnWrite("ultrasonic"), OnWrite("lidar"), Deadline("ultrasonic", age), Deadline("lidar", age))
+
+    @override
+    def step(self, state: Samples, inputs: Inputs, act: Activation, /) -> tuple[Samples, Outputs]:
+        samples = Samples(
+            inputs.ultrasonic[-1] if inputs.ultrasonic else state.ultrasonic,
+            inputs.lidar[-1] if inputs.lidar else state.lidar,
+        )
+        if act.started:
+            return samples, Outputs()
+        picture = fuse([(ULTRASONIC, samples.ultrasonic), (LIDAR, samples.lidar)], act.t, seconds(self.max_age_s))
+        return samples, Outputs(picture)

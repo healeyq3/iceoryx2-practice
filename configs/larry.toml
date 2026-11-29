@@ -1,0 +1,68 @@
+# Larry's mission unit: its nodes, their parameters, and the wiring (docs/config.md).
+# Check it (and write the deployable artifact) with:
+#   uv run python -m larry.config check configs/larry.toml -o build/larry.json
+# Run the whole system in sim with:  uv run python -m larry.launch sim configs/larry.toml -O configs/sim.toml
+#
+# `external = true`: on the vehicle, a driver or link adapter writes the service
+# (sensor pipelines, UDP links). configs/sim.toml adds fakes that write them.
+
+[services]
+# Sensor-pipeline outputs.
+ultrasonic       = { stream = "larry::Distance", external = true }
+lidar            = { stream = "larry::Distance", external = true }
+battery          = { state = "larry::Battery", external = true }
+# Safety and perception.
+brake            = { stream = "larry::BrakeCommand" }
+obstacle         = { state = "larry::Obstacle" }
+alarms           = { event = "larry::Alarm" }
+# Mission and guidance.
+commands         = { request = "larry::OperatorCommand", reply = "larry::CommandVerdict" }
+mission          = { state = "larry::Mission" }
+maneuver         = { state = "larry::ManeuverRequest" }
+path             = { state = "larry::Path" }
+guidance         = { stream = "larry::Guidance" }
+# From the control unit and the operator, through their bridges.
+vehicle_state    = { state = "larry::VehicleState" }
+cu_status        = { state = "larry::ControlUnitStatus" }
+cu_link          = { state = "larry::LinkStatus" }
+operator_link    = { state = "larry::LinkStatus" }
+# MAVLink frames: the mission unit's side of each link.
+cu_uplink         = { stream = "larry::MavlinkFrame" }
+cu_downlink       = { stream = "larry::MavlinkFrame", external = true }
+operator_uplink   = { stream = "larry::MavlinkFrame", external = true }
+operator_downlink = { stream = "larry::MavlinkFrame" }
+
+[nodes.emergency_brake]
+kind   = "safety.emergency_brake"
+params = { threshold_m = 5.0, timeout_s = 0.25 }
+wiring = { distance = "ultrasonic", brake = "brake", alarms = "alarms" }
+
+[nodes.obstacle_fusion]
+kind   = "perception.obstacle_fusion"
+wiring = { ultrasonic = "ultrasonic", lidar = "lidar", obstacle = "obstacle" }
+
+[nodes.battery_monitor]
+kind   = "health.battery_monitor"
+params = { low = 0.2 }
+wiring = { battery = "battery", alarms = "alarms" }
+
+[nodes.mission]
+kind   = "mission.state_machine"
+wiring = { commands = "commands", verdicts = "commands", vehicle_state = "vehicle_state", cu_status = "cu_status", cu_link = "cu_link", operator_link = "operator_link", alarms = "alarms", mission = "mission", maneuver = "maneuver" }
+
+[nodes.planner]
+kind   = "guidance.straight_line_planner"
+wiring = { mission = "mission", vehicle_state = "vehicle_state", path = "path" }
+
+[nodes.trajectory]
+kind   = "guidance.trajectory"
+params = { rate_hz = 10.0 }
+wiring = { mission = "mission", path = "path", vehicle_state = "vehicle_state", obstacle = "obstacle", guidance = "guidance" }
+
+[nodes.cu_bridge]
+kind   = "bridge.control_unit"
+wiring = { guidance = "guidance", brake = "brake", maneuver = "maneuver", downlink = "cu_downlink", uplink = "cu_uplink", vehicle_state = "vehicle_state", cu_status = "cu_status", cu_link = "cu_link" }
+
+[nodes.operator_bridge]
+kind   = "bridge.operator"
+wiring = { uplink = "operator_uplink", verdicts = "commands", mission = "mission", vehicle_state = "vehicle_state", obstacle = "obstacle", downlink = "operator_downlink", commands = "commands", operator_link = "operator_link" }
