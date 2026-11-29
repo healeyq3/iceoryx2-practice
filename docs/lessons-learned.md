@@ -4,6 +4,16 @@ The branch `step-4-outside-world` (pushed, not merged; last commit `2b63f1b`) im
 
 Branch references: `docs/open-questions.md` (OQ-nn), `docs/mission.md`, `docs/bridges.md`, `docs/recording.md`, `docs/lockstep.md` §6.
 
+**Where that work lives.** Tag `first-pass` (= `2b63f1b`, the branch's last commit) keeps it reachable even if the branch is deleted. The fixed-tick `main` it started from is tag `tick-model` (`d999646`). To read a file from it:
+
+```sh
+git show first-pass:docs/open-questions.md      # the OQ-nn list cited below
+git show first-pass:src/larry/nodes/mission.py
+git diff tick-model first-pass --stat            # everything the first pass changed
+```
+
+§10 is about the branch that replaced the tick model (`event-driven`, now `main`).
+
 ## 1 Port model: two port kinds are not enough
 
 `main` has two port kinds: a stream (ordered messages, depth, drop-oldest) and an event (enum id, no payload, "happened at least once this tick"). Step 5 needed more, and the branch emulated the missing kinds with streams. Those emulations are hacks.
