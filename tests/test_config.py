@@ -24,8 +24,40 @@ OVERLAYS = sorted(p for p in CONFIGS.glob("*.toml") if p != BASE)
     [combo for n in range(len(OVERLAYS) + 1) for combo in itertools.combinations(OVERLAYS, n)],
     ids=lambda c: "+".join(p.stem for p in c) or "base",
 )
-def test_every_config_combination_is_valid(overlays: tuple[Path, ...]) -> None:
-    load(BASE, *overlays)
+def test_every_config_combination_is_valid_in_any_order(overlays: tuple[Path, ...]) -> None:
+    # Shipped overlays commute: the result does not depend on the order they are
+    # given in, so no file name has to sort before another (`requires` orders them).
+    assert load(BASE, *overlays).hash == load(BASE, *reversed(overlays)).hash
+
+
+def write(path: Path, text: str) -> Path:
+    path.write_text(text)
+    return path
+
+
+def test_requires_applies_the_required_overlay_first_and_once(tmp_path: Path) -> None:
+    a = write(tmp_path / "a.toml", "[run]\nperiod_ms = 50\ntransport = 'zmq'\n")
+    b = write(tmp_path / "b.toml", "[overlay]\nrequires = ['a.toml']\n[run]\nperiod_ms = 20\n")
+    cfg = load(BASE, b, a)
+    assert (cfg.run.period_ms, cfg.run.transport) == (20, "zmq")  # a, then b; a not applied again
+    assert cfg.sources == (str(BASE), str(a), str(b))
+    assert "overlay" not in cfg.data  # meta, not config
+
+
+@pytest.mark.parametrize(
+    "a_text,match",
+    [
+        ("[overlay]\nrequires = ['b.toml']\n", r"overlay\.requires: cycle"),
+        ("[overlay]\nrequires = ['nope.toml']\n", r"nope\.toml"),
+        ("[overlay]\nrequires = 'b.toml'\n", r"expected a list of file names"),
+        ("[overlay]\nextends = ['b.toml']\n", r"overlay: unknown keys \['extends'\]"),
+    ],
+)
+def test_requires_errors(tmp_path: Path, a_text: str, match: str) -> None:
+    a = write(tmp_path / "a.toml", a_text)
+    write(tmp_path / "b.toml", "[overlay]\nrequires = ['a.toml']\n")
+    with pytest.raises(ConfigError, match=match):
+        load(BASE, a)
 
 
 def test_base_config_builds_the_expected_graph() -> None:

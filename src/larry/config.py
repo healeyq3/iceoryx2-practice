@@ -7,7 +7,9 @@ Two phases (docs/config.md):
 
     uv run python -m larry.config check configs/larry.toml -O configs/zmq.toml -o build/larry.json
 
-Overlay rules: tables merge, other values replace. If an overlay sets a node's
+Overlay rules: tables merge, other values replace. An overlay may name the
+overlays it builds on (`[overlay] requires = ["sim.toml"]`, relative to its own
+directory); `load` applies those first, each file once. If an overlay sets a node's
 `kind`, that node's `params` and `wiring` are replaced, not merged (the base
 implementation's params mean nothing to a different implementation).
 `enabled = false` removes a node.
@@ -281,17 +283,50 @@ def resolve(data: Table, sources: tuple[str, ...] = ()) -> Resolved:
     return Resolved(data, run, graph, sources, _links(data, services))
 
 
+def _read(path: Path) -> tuple[Table, tuple[Path, ...]]:
+    """One TOML file -> (its config tables, the files it requires)."""
+    try:
+        data = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise ConfigError(f"{path}: {e}") from e
+    meta = _table(f"{path}: overlay", data.pop("overlay", {}))
+    _expect_keys(f"{path}: overlay", meta, {"requires"})
+    requires: Any = meta.get("requires", [])
+    if not isinstance(requires, list) or not all(isinstance(r, str) for r in requires):  # pyright: ignore[reportUnknownVariableType]
+        raise ConfigError(f"{path}: overlay.requires: expected a list of file names, got {requires!r}")
+    return data, tuple(path.parent / r for r in requires)  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
+
+
+def expand(paths: tuple[Path, ...]) -> list[tuple[Path, Table]]:
+    """Files in apply order: each after the files it requires, each once (docs/config.md §2)."""
+    out: dict[Path, tuple[Path, Table]] = {}  # resolved path -> (path as given, tables)
+
+    def visit(path: Path, chain: tuple[Path, ...]) -> None:
+        key = path.resolve()
+        if key in chain:
+            raise ConfigError(f"overlay.requires: cycle {' -> '.join(p.name for p in (*chain, key))}")
+        if key in out:
+            return
+        data, requires = _read(path)
+        for r in requires:
+            visit(r, (*chain, key))
+        out[key] = (path, data)
+
+    for p in paths:
+        visit(p, ())
+    return list(out.values())
+
+
 def load(base: Path, *overlays: Path, override: Mapping[str, Any] | None = None) -> Resolved:
-    """Load a base TOML, apply overlays in order, then an optional in-code override."""
+    """Load a base TOML, apply overlays in order (each after the overlays it
+    `requires`), then an optional in-code override."""
     data: Table = {}
-    for path in (base, *overlays):
-        try:
-            data = merge(data, tomllib.loads(path.read_text()))
-        except tomllib.TOMLDecodeError as e:
-            raise ConfigError(f"{path}: {e}") from e
+    files = expand((base, *overlays))
+    for _, table in files:
+        data = merge(data, table)
     if override:
         data = merge(data, override)
-    return resolve(data, tuple(str(p) for p in (base, *overlays)))
+    return resolve(data, tuple(str(p) for p, _ in files))
 
 
 def load_artifact(path: Path) -> Resolved:

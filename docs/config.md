@@ -21,6 +21,9 @@ Overlay rules:
 - Tables merge. Other values replace.
 - An overlay that sets a node's `kind` replaces that node's `params` and `wiring`. (The params of one implementation mean nothing to another.)
 - `enabled = false` removes a node. The result is checked like any graph.
+- An overlay can build on other overlays: `[overlay] requires = ["sim.toml"]` (paths relative to the overlay's directory).
+  `load` applies the required files first, and each file only once. So `-O sim_mavlink.toml` alone gives the sim with MAVLink, and `sim_mavlink.toml` states only how it differs from `sim.toml`.
+  A cycle is an error. `[overlay]` is not part of the merged config.
 
 ## 3 Pipeline
 
@@ -50,7 +53,7 @@ Validation errors name the exact location, for example:
 Config as data moves wiring checks from compile time (as a Rust graph in code would have) to startup.
 To compensate:
 - startup checks are strict (unknown keys, types, wiring, writers), and
-- a test loads every combination of the files in `configs/` (`tests/test_config.py`), so a broken config fails CI.
+- a test loads every combination of the files in `configs/`, in two orders, and requires the same result (`tests/test_config.py`). So a broken config fails CI, and shipped overlays commute: no file name has to sort before another.
 
 ## 5 Node packages (fakes)
 

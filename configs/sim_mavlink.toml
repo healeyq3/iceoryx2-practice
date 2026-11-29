@@ -1,8 +1,5 @@
-# Overlay: the sim of configs/sim.toml, with the control unit and the operator
-# behind MAVLink links (docs/bridges.md). Self-contained over the base: it does
-# not need sim.toml (every overlay combination must be valid on its own).
-# Applied after sim.toml (`-O sim.toml -O sim_mavlink.toml`, the name sorts after
-# it), it rewires everything sim.toml set, so the result is the same.
+# Overlay over sim.toml: the control unit and the operator behind MAVLink links
+# (docs/bridges.md). It states only how it differs from sim.toml.
 #
 # One process, deterministic (links stay on the in-process bus, loss is seeded):
 #   uv run python -m larry.run lockstep -O configs/sim_mavlink.toml --ticks 150 --show operator_bridge
@@ -10,13 +7,10 @@
 # separate processes, links over UDP:
 #   uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic_sensor,control_unit,cu_link --seconds 12
 
-[run]
-node_packages = ["fakes.nodes"]
+[overlay]
+requires = ["sim.toml"]
 
 [services]
-# Mission unit (iceoryx2).
-guidance          = { stream = "larry::Guidance" }
-vehicle_state     = { stream = "larry::State" }
 operator_commands = { stream = "larry::OperatorCommand" }
 # Links (MAVLink frames; see [links]). uplink: towards the peer; downlink: back to the MU.
 cu_uplink         = { stream = "larry::MavlinkFrame" }
@@ -24,12 +18,9 @@ cu_downlink       = { stream = "larry::MavlinkFrame" }
 op_uplink         = { stream = "larry::MavlinkFrame" }   # operator -> MU
 op_downlink       = { stream = "larry::MavlinkFrame" }   # MU -> operator
 # Inside the fake vehicle (control unit + sim world), never MU services.
-cu_guidance          = { stream = "larry::Guidance" }
-cu_brake             = { stream = "larry::BrakeCommand" }
-cu_state             = { stream = "larry::State" }
-sim_truth            = { stream = "larry::State" }
-sim_actuation        = { stream = "larry::Actuation" }
-system_health_events = { event  = "larry::HealthEvent" }
+cu_guidance       = { stream = "larry::Guidance" }
+cu_brake          = { stream = "larry::BrakeCommand" }
+cu_state          = { stream = "larry::State" }
 
 [links]
 cu_uplink   = { udp = "127.0.0.1:14601" }
@@ -38,11 +29,6 @@ op_uplink   = { udp = "127.0.0.1:14603", loss = 0.3, seed = 1 }   # lossy (R-I-0
 op_downlink = { udp = "127.0.0.1:14604", loss = 0.3, seed = 2 }
 
 # --- mission unit -----------------------------------------------------------------
-
-[nodes.cruise]
-kind   = "guidance.cruise"
-params = { velocity_x_mps = 2.0, velocity_y_mps = 0.0 }
-wiring = { guidance = "guidance" }
 
 [nodes.cu_bridge]
 kind   = "bridge.control_unit"
@@ -54,17 +40,12 @@ kind   = "bridge.operator"
 params = { heartbeat_s = 1.0, telemetry_s = 1.0 }
 wiring = { uplink = "op_uplink", downlink = "op_downlink", vehicle_state = "vehicle_state", distance = "distance_to_obstacle", brake = "emergency_brake", commands = "operator_commands" }
 
-# --- the fake vehicle: sim world, control unit, and its MAVLink side ------------------
+# --- the fake vehicle: the control unit now talks to its MAVLink side -----------------
 
-[nodes.ultrasonic_sensor]
-kind   = "fake.sim.world"
-params = { start_x_m = 5.0, wall_x_m = 20.0, threshold_m = 5.0, noise_m = 0.02, seed = 0 }
-wiring = { distance = "distance_to_obstacle", alarms = "distance_alarms", truth = "sim_truth", health = "system_health_events", actuation = "sim_actuation" }
-
-[nodes.control_unit]
-kind   = "fake.control_unit"
-params = { gain_per_s = 2.0, max_accel_mps2 = 1.0, brake_decel_mps2 = 6.0, seed = 0 }
-wiring = { guidance = "cu_guidance", brake = "cu_brake", truth = "sim_truth", actuation = "sim_actuation", state = "cu_state" }
+[nodes.control_unit.wiring]
+guidance = "cu_guidance"
+brake    = "cu_brake"
+state    = "cu_state"
 
 [nodes.cu_link]
 kind   = "fake.control_unit.link"
