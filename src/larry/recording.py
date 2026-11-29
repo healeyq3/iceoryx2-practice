@@ -1,0 +1,158 @@
+"""Recording (R-N-05): every step of one node, as it ran, in a JSON-lines file.
+
+    line 1:  {"node": NAME, "config": {...resolved config...}, "config_hash": H}
+    line k:  {"act": {"t": .., "causes": [..]}, "inputs": {port: ..}, "outputs": {port: ..}}
+
+One node per process, so each process records its own node: no recorder
+process, no gathering of data across processes. A step record has exactly
+what the step function saw (inputs, activation) and produced (outputs), so
+replay (larry.replay) is the step function applied to the record.
+
+Values are encoded by the port spec (larry.ports), not by tags: a message is
+the hex of its bytes (iceoryx2's own layout), a Latest is [value, t,
+changed], an Event set is a sorted list of ids, a request is
+[client, seq, message].
+"""
+
+import json
+from collections.abc import Mapping
+from enum import IntEnum
+from pathlib import Path
+from typing import IO, Any, cast, final
+
+from larry.graph import Instance
+from larry.host import StepRecord
+from larry.message import Message
+from larry.ports import (
+    EventIn,
+    EventOut,
+    Incoming,
+    InSpec,
+    Latest,
+    Outgoing,
+    OutSpec,
+    Reply,
+    ReplyIn,
+    ReplyOut,
+    RequestId,
+    RequestIn,
+    RequestOut,
+    Response,
+    StateIn,
+    StateOut,
+    StreamIn,
+    StreamOut,
+    wake_at_field,
+)
+from larry.remote import decode_activation, encode_activation
+from larry.triggers import Activation
+
+type Json = Any
+
+
+def _msg(m: Message) -> str:
+    return bytes(m).hex()
+
+
+def _unmsg[T: Message](type_: type[T], s: object) -> T:
+    return type_.from_buffer_copy(bytes.fromhex(str(s)))
+
+
+def encode_value(spec: InSpec | OutSpec, value: object) -> Json:
+    """One port's value -> JSON, by the port's spec."""
+    match spec:
+        case StreamIn() | StreamOut():
+            return [_msg(m) for m in cast(tuple[Message, ...], value)]
+        case StateIn():
+            v = cast(Latest[Message], value)
+            return [None if v.value is None else _msg(v.value), v.t, v.changed]
+        case StateOut():
+            return None if value is None else _msg(cast(Message, value))
+        case EventIn() | EventOut():
+            return sorted(int(i) for i in cast(frozenset[IntEnum], value))
+        case RequestIn():
+            return [[r.id.client, r.id.seq, _msg(r.request)] for r in cast(tuple[Incoming[Message], ...], value)]
+        case ReplyOut():
+            return [[r.to.client, r.to.seq, _msg(r.response)] for r in cast(tuple[Reply[Message], ...], value)]
+        case RequestOut():
+            return [[r.seq, _msg(r.request)] for r in cast(tuple[Outgoing[Message], ...], value)]
+        case ReplyIn():
+            return [[r.seq, _msg(r.response)] for r in cast(tuple[Response[Message], ...], value)]
+
+
+def decode_value(spec: InSpec | OutSpec, j: Json) -> object:
+    """JSON -> one port's value: the inverse of encode_value."""
+    match spec:
+        case StreamIn() | StreamOut():
+            return tuple(_unmsg(spec.type, m) for m in j)
+        case StateIn():
+            value, t, changed = j
+            return Latest(None if value is None else _unmsg(spec.type, value), t, bool(changed))
+        case StateOut():
+            return None if j is None else _unmsg(spec.type, j)
+        case EventIn() | EventOut():
+            return frozenset(spec.type(i) for i in j)
+        case RequestIn():
+            return tuple(Incoming(RequestId(c, s), _unmsg(spec.request, m)) for c, s, m in j)
+        case ReplyOut():
+            return tuple(Reply(RequestId(c, s), _unmsg(spec.type, m)) for c, s, m in j)
+        case RequestOut():
+            return tuple(Outgoing(s, _unmsg(spec.request, m)) for s, m in j)
+        case ReplyIn():
+            return tuple(Response(s, _unmsg(spec.type, m)) for s, m in j)
+
+
+def encode_inputs(instance: Instance, inputs: object) -> dict[str, Json]:
+    return {port: encode_value(spec, getattr(inputs, port)) for port, spec in instance.inputs.items()}
+
+
+def decode_inputs(instance: Instance, j: Mapping[str, Json]) -> object:
+    return instance.node.inputs(**{port: decode_value(spec, j[port]) for port, spec in instance.inputs.items()})
+
+
+def encode_outputs(instance: Instance, outputs: object) -> dict[str, Json]:
+    out = {port: encode_value(spec, getattr(outputs, port)) for port, spec in instance.outputs.items()}
+    if (wake := wake_at_field(instance.node.outputs)) is not None:
+        out[wake] = getattr(outputs, wake)
+    return out
+
+
+@final
+class Recorder:
+    """An OnStep hook (larry.host) that appends each step to `path`."""
+
+    __slots__ = ("_instance", "_file")
+
+    def __init__(self, path: Path, instance: Instance, config: Mapping[str, Json], config_hash: str) -> None:
+        self._instance = instance
+        self._file: IO[str] = path.open("w")
+        self._line({"node": instance.name, "config": config, "config_hash": config_hash})
+
+    def _line(self, d: Mapping[str, Json]) -> None:
+        _ = self._file.write(json.dumps(d, separators=(",", ":"), allow_nan=False) + "\n")
+        self._file.flush()
+
+    def __call__(self, r: StepRecord) -> None:
+        self._line({
+            "act": encode_activation(r.act),
+            "inputs": encode_inputs(self._instance, r.inputs),
+            "outputs": encode_outputs(self._instance, r.outputs),
+        })  # fmt: skip
+
+
+@final
+class Recording:
+    """A recording file, read back."""
+
+    __slots__ = ("node", "config", "config_hash", "steps")
+
+    def __init__(self, path: Path) -> None:
+        with path.open() as f:
+            head: dict[str, Json] = json.loads(f.readline())
+            self.node: str = head["node"]
+            self.config: dict[str, Json] = head["config"]
+            self.config_hash: str = head["config_hash"]
+            self.steps: list[tuple[Activation, dict[str, Json], dict[str, Json]]] = []
+            for line in f:
+                d: dict[str, Json] = json.loads(line)
+                self.steps.append((decode_activation(d["act"]), d["inputs"], d["outputs"]))

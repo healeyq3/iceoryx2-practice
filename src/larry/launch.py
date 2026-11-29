@@ -29,8 +29,9 @@ from pathlib import Path
 
 from larry.clock import NS_PER_S
 from larry.config import ConfigError, Resolved, load
-from larry.host import OnStep, StepRecord
+from larry.host import OnStep, StepRecord, each_step
 from larry.proc import printer
+from larry.recording import Recorder
 from larry.remote import RemoteHost
 from larry.sim import AbstractHost, Conductor, local
 from larry.transports.iox import IoxServices
@@ -45,11 +46,13 @@ def write_artifact(cfg: Resolved, directory: Path = BUILD) -> Path:
     return path
 
 
-def node_argv(name: str, artifact: Path, prefix: str, imports: list[str], trace_dir: Path | None, show: bool) -> list[str]:
+def node_argv(name: str, artifact: Path, prefix: str, imports: list[str], trace_dir: Path | None, record_dir: Path | None, show: bool) -> list[str]:
     """The larry.proc arguments for one node."""
     argv = [name, "--resolved", str(artifact), "--prefix", prefix, *(f"--import={m}" for m in imports)]
     if trace_dir is not None:
         argv += ["--trace", str(trace_dir / f"{name}.trace")]
+    if record_dir is not None:
+        argv += ["--record", str(record_dir / f"{name}.rec")]
     if show:
         argv.append("--show")
     return argv
@@ -108,6 +111,16 @@ def local_printer(nodes: set[str]) -> OnStep:
     return show
 
 
+def local_recorder(cfg: Resolved, directory: Path) -> OnStep:
+    """One recorder per node, for the in-process harness."""
+    recorders = {i.name: Recorder(directory / f"{i.name}.rec", i, cfg.data, cfg.hash) for i in cfg.graph.instances}
+
+    def record(r: StepRecord) -> None:
+        recorders[r.node](r)
+
+    return record
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Launch Larry: services, then one process per node.")
     parser.add_argument("mode", choices=["real", "sim"])
@@ -117,6 +130,7 @@ def main() -> None:
     parser.add_argument("--duration", type=float, help="real: stop after this many seconds")
     parser.add_argument("--local", action="store_true", help="sim: in this process, memory bus (test harness)")
     parser.add_argument("--trace-dir", type=Path, help="each node appends its step records to DIR/<node>.trace")
+    parser.add_argument("--record", type=Path, metavar="DIR", help="each node records its steps to DIR/<node>.rec (larry.replay)")
     parser.add_argument("--import", dest="imports", action="append", default=[], help="extra node-kind modules")
     parser.add_argument("--show", action="append", default=[], metavar="NODE", help="print NODE's steps that write something (repeatable)")
     args = parser.parse_args()
@@ -131,16 +145,24 @@ def main() -> None:
 
     until_ns = int(args.until * NS_PER_S)
     if args.mode == "sim" and args.local:
-        sim = local(cfg.graph, on_step=local_printer(set(args.show)))
+        hooks = [local_printer(set(args.show))]
+        if args.record is not None:
+            args.record.mkdir(parents=True, exist_ok=True)
+            hooks.append(local_recorder(cfg, args.record))
+        sim = local(cfg.graph, on_step=each_step(hooks))
         sim.run_until(until_ns)
         print(f"sim (local): done at t={sim.t / NS_PER_S:.3f}s")
         return
 
     prefix = f"larry/{os.getpid()}"
     artifact = write_artifact(cfg)
-    if args.trace_dir is not None:
-        args.trace_dir.mkdir(parents=True, exist_ok=True)
-    argv = {i.name: node_argv(i.name, artifact, prefix, args.imports, args.trace_dir, i.name in args.show) for i in cfg.graph.instances}
+    for d in (args.trace_dir, args.record):
+        if d is not None:
+            d.mkdir(parents=True, exist_ok=True)
+    argv = {
+        i.name: node_argv(i.name, artifact, prefix, args.imports, args.trace_dir, args.record, i.name in args.show)
+        for i in cfg.graph.instances
+    }
     if args.mode == "sim":
         run_sim(cfg, argv, prefix, until_ns)
     else:

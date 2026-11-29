@@ -9,7 +9,8 @@ monotonic clock (larry.realtime) until SIGINT/SIGTERM. Sim: the conductor
 drives it over the --control pipes (larry.remote); the process never reads a
 clock.
 
---show prints the steps that write something. --trace FILE appends one line
+--show prints the steps that write something. --record FILE records every
+step (larry.recording; replay with larry.replay). --trace FILE appends one line
 per step (repr of the step record), for tests that compare runs.
 --import MODULE imports extra node kinds (test nodes).
 """
@@ -24,9 +25,10 @@ from typing import Literal
 from larry.clock import NS_PER_S, MonotonicClock, Shutdown
 from larry.config import load_artifact
 from larry.graph import Instance
-from larry.host import NodeHost, OnStep, StepRecord
+from larry.host import NodeHost, OnStep, StepRecord, each_step
 from larry.ports import EventIn, ReplyIn, RequestIn, StateIn, StreamIn
 from larry.realtime import run_realtime
+from larry.recording import Recorder
 from larry.remote import serve
 from larry.transports.iox import IoxTransport
 from larry.triggers import Deadline, OnWrite
@@ -91,13 +93,15 @@ def main() -> None:
     parser.add_argument("--prefix", required=True, help="iceoryx2 service name prefix (from the launcher)")
     parser.add_argument("--control", help="R,W pipe fds from the sim conductor")
     parser.add_argument("--trace", type=Path)
+    parser.add_argument("--record", type=Path, help="record every step here (larry.recording)")
     parser.add_argument("--show", action="store_true", help="print this node's steps that write something")
     parser.add_argument("--import", dest="imports", action="append", default=[])
     args = parser.parse_args()
     for module in args.imports:
         _ = importlib.import_module(module)
 
-    instance = load_artifact(args.resolved).graph.instance(args.name)
+    cfg = load_artifact(args.resolved)
+    instance = cfg.graph.instance(args.name)
     transport = IoxTransport(instance.name, args.prefix)
     sim = args.control is not None
     shutdown = None if sim else Shutdown().install()
@@ -105,14 +109,12 @@ def main() -> None:
     hooks: list[OnStep] = []
     if args.trace:
         hooks.append(tracer(args.trace))
+    if args.record:
+        hooks.append(Recorder(args.record, instance, cfg.data, cfg.hash))
     if args.show:
         hooks.append(printer(instance.name, 0 if sim else clock.now()))  # sim: t is logical, from 0
 
-    def on_step(r: StepRecord) -> None:
-        for h in hooks:
-            h(r)
-
-    host = NodeHost(instance, transport, on_step)
+    host = NodeHost(instance, transport, each_step(hooks))
     if shutdown is None:
         r, w = (int(fd) for fd in args.control.split(","))
         with os.fdopen(r, "r") as commands, os.fdopen(w, "w") as answers:

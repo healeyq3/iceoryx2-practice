@@ -75,6 +75,16 @@ class StepRecord:
 type OnStep = Callable[[StepRecord], None]
 
 
+def each_step(hooks: list[OnStep]) -> OnStep:
+    """One OnStep that calls every hook in order (printer, tracer, recorder, ...)."""
+
+    def call(r: StepRecord) -> None:
+        for h in hooks:
+            h(r)
+
+    return call
+
+
 @final
 class NodeHost:
     __slots__ = ("instance", "_read", "_write", "_wake_field", "_state", "_held", "_on_step", "_open", "_replied", "_last_seq")
