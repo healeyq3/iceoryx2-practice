@@ -88,56 +88,56 @@ class Bus:
 
 
 @final
-class _StreamReader[T: Message](AbstractStreamReader[T]):
+class _StreamReader[M: Message](AbstractStreamReader[M]):
     __slots__ = ("_queue",)
 
-    def __init__(self, queue: deque[T]) -> None:
+    def __init__(self, queue: deque[M]) -> None:
         self._queue = queue
 
     @override
-    def take(self) -> tuple[T, ...]:
+    def take(self) -> tuple[M, ...]:
         out = tuple(self._queue)
         self._queue.clear()
         return out
 
 
 @final
-class _StreamWriter[T: Message](AbstractStreamWriter[T]):
+class _StreamWriter[M: Message](AbstractStreamWriter[M]):
     __slots__ = ("_queues",)
 
     def __init__(self, queues: list[deque[Message]]) -> None:
         self._queues = queues
 
     @override
-    def write(self, t: Time, msg: T) -> None:
+    def write(self, t: Time, msg: M) -> None:
         for q in self._queues:
             q.append(msg.copy())
 
 
 @final
-class _StateReader[T: Message](AbstractStateReader[T]):
+class _StateReader[M: Message](AbstractStateReader[M]):
     __slots__ = ("_slot",)
 
     def __init__(self, slot: list[Stored[Message]]) -> None:
         self._slot = slot
 
     @override
-    def read(self) -> Stored[T] | None:
+    def read(self) -> Stored[M] | None:
         if not self._slot:
             return None
         s = self._slot[0]
-        return Stored(s.value.copy(), s.t, s.seq)  # pyright: ignore[reportReturnType]  # slot holds T: Bus checks the type
+        return Stored(s.value.copy(), s.t, s.seq)  # pyright: ignore[reportReturnType]  # slot holds M: Bus checks the type
 
 
 @final
-class _StateWriter[T: Message](AbstractStateWriter[T]):
+class _StateWriter[M: Message](AbstractStateWriter[M]):
     __slots__ = ("_slot",)
 
     def __init__(self, slot: list[Stored[Message]]) -> None:
         self._slot = slot
 
     @override
-    def write(self, t: Time, value: T) -> None:
+    def write(self, t: Time, value: M) -> None:
         seq = self._slot[0].seq + 1 if self._slot else 1
         self._slot[:] = [Stored(value.copy(), t, seq)]
 
@@ -224,21 +224,21 @@ class MemoryTransport(AbstractTransport):
         self._name = node_name
 
     @override
-    def stream_reader[T: Message](self, service: str, type_: type[T], depth: int) -> AbstractStreamReader[T]:
+    def stream_reader[M: Message](self, service: str, type_: type[M], depth: int) -> AbstractStreamReader[M]:
         queue: deque[Message] = deque(maxlen=depth)
         self._bus.stream_queues(service, type_).append(queue)
-        return _StreamReader(queue)  # pyright: ignore[reportReturnType]  # the queue holds T: Bus checks the type
+        return _StreamReader(queue)  # pyright: ignore[reportReturnType]  # the queue holds M: Bus checks the type
 
     @override
-    def stream_writer[T: Message](self, service: str, type_: type[T]) -> AbstractStreamWriter[T]:
+    def stream_writer[M: Message](self, service: str, type_: type[M]) -> AbstractStreamWriter[M]:
         return _StreamWriter(self._bus.stream_queues(service, type_))
 
     @override
-    def state_reader[T: Message](self, service: str, type_: type[T]) -> AbstractStateReader[T]:
+    def state_reader[M: Message](self, service: str, type_: type[M]) -> AbstractStateReader[M]:
         return _StateReader(self._bus.state_slot(service, type_))
 
     @override
-    def state_writer[T: Message](self, service: str, type_: type[T]) -> AbstractStateWriter[T]:
+    def state_writer[M: Message](self, service: str, type_: type[M]) -> AbstractStateWriter[M]:
         return _StateWriter(self._bus.state_slot(service, type_))
 
     @override

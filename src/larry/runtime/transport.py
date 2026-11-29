@@ -23,53 +23,53 @@ from larry.core.ports import Incoming, RequestId, Response
 # --- endpoints ----------------------------------------------------------------------------
 
 
-class AbstractStreamReader[T: Message](Module, abc.ABC):
+class AbstractStreamReader[M: Message](Module, abc.ABC):
     """The reading end of a Stream input port (a subscriber with a buffer of `depth` messages)."""
 
     __slots__ = ()
 
     @abc.abstractmethod
-    def take(self) -> tuple[T, ...]:
+    def take(self) -> tuple[M, ...]:
         """The messages written since the last take (oldest first, at most `depth`)."""
 
 
-class AbstractStreamWriter[T: Message](Module, abc.ABC):
+class AbstractStreamWriter[M: Message](Module, abc.ABC):
     """The writing end of a Stream output port."""
 
     __slots__ = ()
 
     @abc.abstractmethod
-    def write(self, t: Time, msg: T) -> None:
+    def write(self, t: Time, msg: M) -> None:
         """Send one message, stamped t, and notify the readers."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
-class Stored[T: Message]:
+class Stored[M: Message]:
     """A State value as stored: the value, its write time, and the write count (1, 2, ...)."""
 
-    value: T
+    value: M
     t: Time
     seq: int
 
 
-class AbstractStateReader[T: Message](Module, abc.ABC):
+class AbstractStateReader[M: Message](Module, abc.ABC):
     """The reading end of a State input port (one shared value; reading does not consume it)."""
 
     __slots__ = ()
 
     @abc.abstractmethod
-    def read(self) -> Stored[T] | None:
+    def read(self) -> Stored[M] | None:
         """The latest value, or None if it was never written."""
 
 
-class AbstractStateWriter[T: Message](Module, abc.ABC):
+class AbstractStateWriter[M: Message](Module, abc.ABC):
     """The writing end of a State output port."""
 
     __slots__ = ()
 
     @abc.abstractmethod
-    def write(self, t: Time, value: T) -> None:
+    def write(self, t: Time, value: M) -> None:
         """Replace the stored value (stamped t, write count + 1) and notify the readers."""
 
 
@@ -132,16 +132,16 @@ class AbstractTransport(Module, abc.ABC):
     # One factory per endpoint kind. The runner calls each once per port, at construction.
 
     @abc.abstractmethod
-    def stream_reader[T: Message](self, service: str, type_: type[T], depth: int) -> AbstractStreamReader[T]: ...
+    def stream_reader[M: Message](self, service: str, type_: type[M], depth: int) -> AbstractStreamReader[M]: ...
 
     @abc.abstractmethod
-    def stream_writer[T: Message](self, service: str, type_: type[T]) -> AbstractStreamWriter[T]: ...
+    def stream_writer[M: Message](self, service: str, type_: type[M]) -> AbstractStreamWriter[M]: ...
 
     @abc.abstractmethod
-    def state_reader[T: Message](self, service: str, type_: type[T]) -> AbstractStateReader[T]: ...
+    def state_reader[M: Message](self, service: str, type_: type[M]) -> AbstractStateReader[M]: ...
 
     @abc.abstractmethod
-    def state_writer[T: Message](self, service: str, type_: type[T]) -> AbstractStateWriter[T]: ...
+    def state_writer[M: Message](self, service: str, type_: type[M]) -> AbstractStateWriter[M]: ...
 
     @abc.abstractmethod
     def event_reader(self, service: str) -> AbstractEventReader: ...

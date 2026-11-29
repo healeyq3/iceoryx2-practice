@@ -16,8 +16,8 @@ yet seen by this node.
 
 | Kind    | Input spec -> field type                       | Output spec -> field type              |
 |---------|------------------------------------------------|----------------------------------------|
-| Stream  | StreamIn[T]      -> tuple[T, ...]              | StreamOut[T]     -> tuple[T, ...]      |
-| State   | StateIn[T]       -> Latest[T]                  | StateOut[T]      -> T | None           |
+| Stream  | StreamIn[M]      -> tuple[M, ...]              | StreamOut[M]     -> tuple[M, ...]      |
+| State   | StateIn[M]       -> Latest[M]                  | StateOut[M]      -> M | None           |
 | Event   | EventIn[E]       -> frozenset[E]               | EventOut[E]      -> frozenset[E]       |
 | Request | server: RequestIn[Q, R] -> tuple[Incoming[Q], ...] | server: ReplyOut[R] -> tuple[Reply[R], ...] |
 |         | client: ReplyIn[R] -> tuple[Response[R], ...]  | client: RequestOut[Q] -> tuple[Outgoing[Q], ...] |
@@ -58,7 +58,7 @@ MAX_DEPTH: Final = 64
 
 @final
 @dataclass(frozen=True, slots=True)
-class Latest[T]:
+class Latest[M: Message]:
     """What a State input field holds: the service's latest value, its write time, and `changed`.
 
     The runner (larry.runtime.runner) builds one per State input on each step.
@@ -69,7 +69,7 @@ class Latest[T]:
     `external` service before its driver writes. Handle None in the node.
     """
 
-    value: T | None
+    value: M | None
     """The latest value written (None: never written)."""
     t: Time | None
     """Write time of `value`: the writer's step time (None: never written)."""
@@ -99,7 +99,7 @@ class RequestId:
 
 @final
 @dataclass(frozen=True, slots=True)
-class Incoming[Q]:
+class Incoming[Q: Message]:
     """A request, as the server sees it: one element of a RequestIn field.
 
     The server's transport endpoint creates it. The server copies `id` into the
@@ -112,7 +112,7 @@ class Incoming[Q]:
 
 @final
 @dataclass(frozen=True, slots=True)
-class Reply[R]:
+class Reply[R: Message]:
     """The server's answer to one request: one element of a ReplyOut field.
 
     The server node creates it. `to` is the `id` of an `Incoming` of this step.
@@ -125,7 +125,7 @@ class Reply[R]:
 
 @final
 @dataclass(frozen=True, slots=True)
-class Outgoing[Q]:
+class Outgoing[Q: Message]:
     """A request, as the client sends it: one element of a RequestOut field.
 
     The client node creates it and picks `seq`. `seq` must increase from one
@@ -140,7 +140,7 @@ class Outgoing[Q]:
 
 @final
 @dataclass(frozen=True, slots=True)
-class Response[R]:
+class Response[R: Message]:
     """A reply, as the client sees it: one element of a ReplyIn field.
 
     The client's transport endpoint creates it. `seq` is the `Outgoing.seq` of
@@ -161,10 +161,10 @@ class Response[R]:
 
 @final
 @dataclass(frozen=True, slots=True)
-class StreamIn[T: Message]:
-    """Reads a Stream. Field type `tuple[T, ...]`: the messages since the last step, oldest first."""
+class StreamIn[M: Message]:
+    """Reads a Stream. Field type `tuple[M, ...]`: the messages since the last step, oldest first."""
 
-    type: type[T]
+    type: type[M]
     depth: int = 8
     """At most this many messages per step; older ones are dropped. Sizes the subscriber buffer."""
 
@@ -175,31 +175,31 @@ class StreamIn[T: Message]:
 
 @final
 @dataclass(frozen=True, slots=True)
-class StreamOut[T: Message]:
-    """Writes a Stream. Field type `tuple[T, ...]`: the messages of this step (empty: no write)."""
+class StreamOut[M: Message]:
+    """Writes a Stream. Field type `tuple[M, ...]`: the messages of this step (empty: no write)."""
 
-    type: type[T]
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class StateIn[T: Message]:
-    """Reads a State. Field type `Latest[T]`."""
-
-    type: type[T]
+    type: type[M]
 
 
 @final
 @dataclass(frozen=True, slots=True)
-class StateOut[T: Message]:
-    """Writes a State. Field type `T | None`.
+class StateIn[M: Message]:
+    """Reads a State. Field type `Latest[M]`."""
+
+    type: type[M]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class StateOut[M: Message]:
+    """Writes a State. Field type `M | None`.
 
     None means "no write in this step": the service keeps its last value, and
     no reader's OnWrite fires. So a node can write only on change. This saves
     work downstream and breaks zero-delay loops (docs/lockstep.md §5).
     """
 
-    type: type[T]
+    type: type[M]
 
 
 @final
@@ -321,7 +321,7 @@ def _declared(cls: type[object], kinds: tuple[type[object], ...]) -> Declared:
     for f in dataclasses.fields(cls):
         hint: object = hints[f.name]
         if get_origin(hint) is not Annotated:
-            raise TypeError(f"{cls.__name__}.{f.name}: needs a port annotation, e.g. Annotated[..., StreamIn(T)]")
+            raise TypeError(f"{cls.__name__}.{f.name}: needs a port annotation, e.g. Annotated[..., StreamIn(M)]")
         base, *extras = get_args(hint)
         specs: list[object] = [m for m in extras if isinstance(m, kinds)]
         if len(specs) != 1:

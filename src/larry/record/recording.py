@@ -59,7 +59,7 @@ def _msg(m: Message) -> str:
     return bytes(m).hex()
 
 
-def _unmsg[T: Message](type_: type[T], s: object) -> T:
+def _unmsg[M: Message](type_: type[M], s: object) -> M:
     """The inverse of `_msg`, for message type `type_`."""
     return type_.from_buffer_copy(bytes.fromhex(str(s)))
 

@@ -8,6 +8,7 @@ from fakes.nodes.link import Inputs as LinkIn
 from fakes.nodes.link import Link
 from fakes.nodes.link import Params as LinkParams
 from larry.core.clock import NS_PER_S
+from larry.core.message import Message
 from larry.mavlink.codec import to_frame
 from larry.messages import (
     Alarm,
@@ -40,7 +41,7 @@ def act(t: float, *causes: Cause) -> Activation:
     return Activation(round(t * S), frozenset(causes))
 
 
-def latest[T](value: T | None, t: float = 0.0) -> Latest[T]:
+def latest[M: Message](value: M | None, t: float = 0.0) -> Latest[M]:
     return Latest(value, None if value is None else round(t * S), value is not None)
 
 

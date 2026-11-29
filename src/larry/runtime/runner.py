@@ -217,11 +217,11 @@ class NodeRunner:
 
     # --- adapters between node values and endpoints ---
 
-    def _state_input[T: Message](self, read: Callable[[], Any]) -> Callable[[], Latest[T]]:
+    def _state_input[M: Message](self, read: Callable[[], Any]) -> Callable[[], Latest[M]]:
         """Turn a State reader into a Latest reader: `changed` is true when the write count moved since the last step."""
         last = [0]
 
-        def latest() -> Latest[T]:
+        def latest() -> Latest[M]:
             stored = read()
             if stored is None:
                 return Latest(None, None, False)

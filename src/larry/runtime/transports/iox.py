@@ -2,8 +2,8 @@
 
 | Port kind | Data service (name S)                   | Wakeup                                       |
 |-----------|-----------------------------------------|----------------------------------------------|
-| Stream    | publish-subscribe S, Stream<T> payload  | event service S (writer notifies)            |
-| State     | blackboard S, one key, State<T> value   | event service S (writer notifies)            |
+| Stream    | publish-subscribe S, Stream<M> payload  | event service S (writer notifies)            |
+| State     | blackboard S, one key, State<M> value   | event service S (writer notifies)            |
 | Event     | event service S itself (the ids)        | the same event service                       |
 | Request   | request-response S, Request<Q>/Reply<R> | event S (to the server), S/reply/<client>    |
 
@@ -81,7 +81,7 @@ def envelope(kind: Kind, body: type[Message]) -> type[ctypes.Structure]:
     return _ENVELOPES[key]
 
 
-def _body[T: Message](env: ctypes.Structure, type_: type[T]) -> T:
+def _body[M: Message](env: ctypes.Structure, type_: type[M]) -> M:
     """An owned copy of the message inside an envelope."""
     return type_.from_buffer_copy(getattr(env, "body"))
 
@@ -211,24 +211,24 @@ class _Inbox:
 
 
 @final
-class _StreamReader[T: Message](AbstractStreamReader[T]):
+class _StreamReader[M: Message](AbstractStreamReader[M]):
     """A subscriber; each sample's message is copied out at once."""
 
     __slots__ = ("_sub", "_env", "_type")
 
-    def __init__(self, sub: iox2.Subscriber, env: type[ctypes.Structure], type_: type[T]) -> None:
+    def __init__(self, sub: iox2.Subscriber, env: type[ctypes.Structure], type_: type[M]) -> None:
         self._sub, self._env, self._type = sub, env, type_
 
     @override
-    def take(self) -> tuple[T, ...]:
-        out: list[T] = []
+    def take(self) -> tuple[M, ...]:
+        out: list[M] = []
         while (sample := self._sub.receive()) is not None:
             out.append(_body(self._env.from_address(sample.payload_ptr), self._type))
         return tuple(out)
 
 
 @final
-class _StreamWriter[T: Message](AbstractStreamWriter[T]):
+class _StreamWriter[M: Message](AbstractStreamWriter[M]):
     """A publisher plus the notifier of the service's event service."""
 
     __slots__ = ("_pub", "_env", "_notify")
@@ -237,22 +237,22 @@ class _StreamWriter[T: Message](AbstractStreamWriter[T]):
         self._pub, self._env, self._notify = pub, env, notify
 
     @override
-    def write(self, t: Time, msg: T) -> None:
+    def write(self, t: Time, msg: M) -> None:
         _ = self._pub.send_copy(self._env(t, msg))
         self._notify()
 
 
 @final
-class _StateReader[T: Message](AbstractStateReader[T]):
+class _StateReader[M: Message](AbstractStateReader[M]):
     """A blackboard reader of the State's one key; seq 0 means never written."""
 
     __slots__ = ("_entry", "_env", "_type")
 
-    def __init__(self, entry: iox2.EntryHandle, env: type[ctypes.Structure], type_: type[T]) -> None:
+    def __init__(self, entry: iox2.EntryHandle, env: type[ctypes.Structure], type_: type[M]) -> None:
         self._entry, self._env, self._type = entry, env, type_
 
     @override
-    def read(self) -> Stored[T] | None:
+    def read(self) -> Stored[M] | None:
         slot = self._entry.get().decode_as(self._env)
         seq = int(getattr(slot, "seq"))
         if seq == 0:
@@ -261,7 +261,7 @@ class _StateReader[T: Message](AbstractStateReader[T]):
 
 
 @final
-class _StateWriter[T: Message](AbstractStateWriter[T]):
+class _StateWriter[M: Message](AbstractStateWriter[M]):
     """A blackboard writer; it counts its writes (one writer per State, so the count is global)."""
 
     __slots__ = ("_entry", "_env", "_notify", "_seq")
@@ -271,7 +271,7 @@ class _StateWriter[T: Message](AbstractStateWriter[T]):
         self._seq = 0
 
     @override
-    def write(self, t: Time, value: T) -> None:
+    def write(self, t: Time, value: M) -> None:
         self._seq += 1
         self._entry.update_with_copy(self._env(t, self._seq, value))
         self._notify()
@@ -422,25 +422,25 @@ class IoxTransport(AbstractTransport):
         return self.node.service_builder(_name(self._prefix, service))
 
     @override
-    def stream_reader[T: Message](self, service: str, type_: type[T], depth: int) -> AbstractStreamReader[T]:
+    def stream_reader[M: Message](self, service: str, type_: type[M], depth: int) -> AbstractStreamReader[M]:
         env = envelope("Stream", type_)
         sub = self._open(service).publish_subscribe(env).open().subscriber_builder().buffer_size(depth).create()
         return _StreamReader(sub, env, type_)
 
     @override
-    def stream_writer[T: Message](self, service: str, type_: type[T]) -> AbstractStreamWriter[T]:
+    def stream_writer[M: Message](self, service: str, type_: type[M]) -> AbstractStreamWriter[M]:
         env = envelope("Stream", type_)
         pub = self._open(service).publish_subscribe(env).open().publisher_builder().create()
         return _StreamWriter(pub, env, self._notifier(service))
 
     @override
-    def state_reader[T: Message](self, service: str, type_: type[T]) -> AbstractStateReader[T]:
+    def state_reader[M: Message](self, service: str, type_: type[M]) -> AbstractStateReader[M]:
         env = envelope("State", type_)
         reader = self._open(service).blackboard_opener(ctypes.c_uint64).open().reader_builder().create()
         return _StateReader(reader.entry(_KEY, env), env, type_)
 
     @override
-    def state_writer[T: Message](self, service: str, type_: type[T]) -> AbstractStateWriter[T]:
+    def state_writer[M: Message](self, service: str, type_: type[M]) -> AbstractStateWriter[M]:
         env = envelope("State", type_)
         writer = self._open(service).blackboard_opener(ctypes.c_uint64).open().writer_builder().create()
         return _StateWriter(writer.entry(_KEY, env), env, self._notifier(service))

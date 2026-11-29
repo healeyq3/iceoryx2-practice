@@ -54,7 +54,7 @@ from larry.core.ports import (
 @final
 @dataclass(frozen=True, slots=True)
 class StreamService:
-    """A Stream service: `[services] name = { stream = "larry::T" }`."""
+    """A Stream service: `[services] name = { stream = "larry::M" }`."""
 
     type: type[Message]
     external: bool = False
@@ -64,7 +64,7 @@ class StreamService:
 @final
 @dataclass(frozen=True, slots=True)
 class StateService:
-    """A State service: `[services] name = { state = "larry::T" }`."""
+    """A State service: `[services] name = { state = "larry::M" }`."""
 
     type: type[Message]
     external: bool = False

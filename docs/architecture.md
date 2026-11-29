@@ -15,8 +15,8 @@ The math is in `lockstep.md` §5–7. The requirements are in `about-larry.md`.
 
 | Kind | Input field type | Output field type | Writers | Semantics |
 |---|---|---|---|---|
-| Stream | `tuple[T, ...]` | `tuple[T, ...]` | one | every message since the last step, in order (at most `depth`) |
-| State | `Latest[T]` (value, t, changed) | `T \| None` (None: no write) | one | the latest value; a late reader sees it at once |
+| Stream | `tuple[M, ...]` | `tuple[M, ...]` | one | every message since the last step, in order (at most `depth`) |
+| State | `Latest[M]` (value, t, changed) | `M \| None` (None: no write) | one | the latest value; a late reader sees it at once |
 | Event | `frozenset[E]` | `frozenset[E]` | many | the ids written since the last step; repeats collapse, no payload |
 | Request | server: `tuple[Incoming[Q], ...]` → `tuple[Reply[R], ...]`; client: `tuple[Outgoing[Q], ...]` → `tuple[Response[R], ...]` | | many clients, one server | the server answers each request in the step that receives it; the reply goes to that client only |
 
