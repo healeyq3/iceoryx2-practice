@@ -20,7 +20,7 @@ side and a toy controller.
 - Before the first MU heartbeat, and after a controlled stop: HOLD.
 """
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Annotated, Final, final, override
 
 from larry.core.clock import Time, seconds
@@ -72,29 +72,10 @@ class Outputs:
     """The commanded acceleration (m/s^2, local frame), on the control tick."""
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class CuState:
-    """The fake control unit's state, carried from one step to the next."""
-
-    seq: int = 0
-    """The next MAVLink sequence number."""
-    inbox: Inbox = field(default_factory=Inbox)
-    """Command IDs already applied (each command applies once)."""
-    heard_mu: bool = False
-    """A HEARTBEAT from the MU has arrived. Before that: HOLD, and no controlled stop on silence."""
-    stopped: bool = False  # controlled stop (MU heartbeat lost): latched
-    braking: bool = False  # emergency brake: latched
-    maneuver: Maneuver = Maneuver.HOLD  # the newest maneuver the MU requested
-    maneuver_id: int = 0  # its command ID
-    origin: Vec | None = None  # position when the maneuver started
-    setpoint: Vec = (0.0, 0.0)  # the latest guidance, in FOLLOW_GUIDANCE
-
-
 @register("fake.control_unit")
 @final
-@dataclass(frozen=True, slots=True)
-class FakeControlUnit(AbstractNode[CuState, Inputs, Outputs]):
+@dataclass(slots=True)
+class FakeControlUnit(AbstractNode[Inputs, Outputs]):
     """The control unit (computer 2, sim only); the module docstring has the triggers and rules."""
 
     control_s: float = 0.02  # 50 Hz: state to the MU at 50 Hz (R-N-01)
@@ -111,9 +92,25 @@ class FakeControlUnit(AbstractNode[CuState, Inputs, Outputs]):
     seed: int = 0
     name: str = "control_unit"
 
-    @override
-    def init(self) -> CuState:
-        return CuState()
+    # --- state ---
+    seq: int = field(default=0, init=False)
+    """The next MAVLink sequence number."""
+    inbox: Inbox = field(default_factory=Inbox, init=False)
+    """Command IDs already applied (each command applies once)."""
+    heard_mu: bool = field(default=False, init=False)
+    """A HEARTBEAT from the MU has arrived. Before that: HOLD, and no controlled stop on silence."""
+    stopped: bool = field(default=False, init=False)
+    """Controlled stop (MU heartbeat lost): latched."""
+    braking: bool = field(default=False, init=False)
+    """Emergency brake: latched."""
+    requested: Maneuver = field(default=Maneuver.HOLD, init=False)
+    """The newest maneuver the MU requested."""
+    requested_id: int = field(default=0, init=False)
+    """Its command ID."""
+    origin: Vec | None = field(default=None, init=False)
+    """Position when the maneuver started."""
+    setpoint: Vec = field(default=(0.0, 0.0), init=False)
+    """The latest guidance, in FOLLOW_GUIDANCE."""
 
     @override
     def triggers(self) -> Triggers:
@@ -125,28 +122,28 @@ class FakeControlUnit(AbstractNode[CuState, Inputs, Outputs]):
         )
 
     @override
-    def step(self, state: CuState, inputs: Inputs, act: Activation, /) -> tuple[CuState, Outputs]:
+    def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         t, truth = act.t, inputs.truth.value
         position = vec(truth.position) if truth is not None else None
-        s, send = self.receive(state, inputs.uplink, t, position)
-        if act.missed("uplink") and s.heard_mu:
-            s = replace(s, stopped=True)
+        send = self.receive(inputs.uplink, t, position)
+        if act.missed("uplink") and self.heard_mu:
+            self.stopped = True
         # A maneuver that came before the first truth has no origin yet: start it here.
-        if s.origin is None and position is not None:
-            s = replace(s, origin=position)
+        if self.origin is None and position is not None:
+            self.origin = position
 
         actuation: tuple[Actuation, ...] = ()
         if act.ticked("control") and truth is not None:
-            actuation = (Actuation(Header(t), self.control(s, truth)),)
+            actuation = (Actuation(Header(t), self.control(truth)),)
             send.append(state_to_mavlink(self.estimate(truth)))
-            send.append(cu_status_to_mavlink(ControlUnitStatus(Header(t), self.maneuver(s), self.done(s, truth))))
+            send.append(cu_status_to_mavlink(ControlUnitStatus(Header(t), self.executed(), self.done(truth))))
         if act.ticked("heartbeat") or act.started:
             send.append(heartbeat(dialect.MAV_TYPE_GROUND_ROVER))
-        seq, frames = pack(send, CONTROL_UNIT, s.seq, t)
-        return replace(s, seq=seq), Outputs(frames, actuation)
+        self.seq, frames = pack(send, CONTROL_UNIT, self.seq, t)
+        return Outputs(frames, actuation)
 
-    def receive(self, s: CuState, frames: tuple[MavlinkFrame, ...], t: Time, position: Vec | None) -> tuple[CuState, list[MavMessage]]:
-        """Apply the uplink frames. Returns the new state and the acks to send.
+    def receive(self, frames: tuple[MavlinkFrame, ...], t: Time, position: Vec | None) -> list[MavMessage]:
+        """Apply the uplink frames. Returns the acks to send.
 
         `position` is the true position at t: a new maneuver starts there.
         Every copy of a known command is acked; an unknown command gets UNSUPPORTED.
@@ -154,60 +151,60 @@ class FakeControlUnit(AbstractNode[CuState, Inputs, Outputs]):
         send: list[MavMessage] = []
         for m in unpack(frames):
             if isinstance(m, Heartbeat):
-                s = replace(s, heard_mu=True)
+                self.heard_mu = True
             elif isinstance(m, PositionTarget):
-                if (g := guidance_from_mavlink(m, t)) is not None and s.maneuver is Maneuver.FOLLOW_GUIDANCE:
-                    s = replace(s, setpoint=vec(g.velocity))
+                if (g := guidance_from_mavlink(m, t)) is not None and self.requested is Maneuver.FOLLOW_GUIDANCE:
+                    self.setpoint = vec(g.velocity)
             elif isinstance(m, CommandLong):
                 brake, request = brake_from_mavlink(m, t), maneuver_from_mavlink(m, t)
                 if brake is None and request is None:
                     send.append(ack(m, dialect.MAV_RESULT_UNSUPPORTED))
                     continue
-                inbox, new = s.inbox.receive(command_id(m))
-                s = replace(s, inbox=inbox)
+                self.inbox, new = self.inbox.receive(command_id(m))
                 if new and brake is not None:
-                    s = replace(s, braking=True)
-                if new and request is not None and command_id(m) > s.maneuver_id:  # newest wins
-                    s = replace(s, maneuver=Maneuver(request.maneuver), maneuver_id=command_id(m), origin=position, setpoint=(0.0, 0.0))
+                    self.braking = True
+                if new and request is not None and command_id(m) > self.requested_id:  # newest wins
+                    self.requested, self.requested_id = Maneuver(request.maneuver), command_id(m)
+                    self.origin, self.setpoint = position, (0.0, 0.0)
                 send.append(ack(m, dialect.MAV_RESULT_ACCEPTED))
-        return s, send
+        return send
 
-    def maneuver(self, s: CuState) -> Maneuver:
+    def executed(self) -> Maneuver:
         """The maneuver executed: the MU's request, unless not connected yet or stopped."""
-        return s.maneuver if s.heard_mu and not s.stopped else Maneuver.HOLD
+        return self.requested if self.heard_mu and not self.stopped else Maneuver.HOLD
 
-    def target(self, s: CuState, truth: VehicleState) -> Vec:
+    def target(self, truth: VehicleState) -> Vec:
         """The target velocity (m/s, local frame) for the executed maneuver. The brake gives (0, 0)."""
-        if s.braking:
+        if self.braking:
             return (0.0, 0.0)
-        match self.maneuver(s):
+        match self.executed():
             case Maneuver.FOLLOW_GUIDANCE:
-                return s.setpoint
-            case Maneuver.LEAVE_BASE if self.travelled(s, truth) < self.leave_distance_m:
+                return self.setpoint
+            case Maneuver.LEAVE_BASE if self.travelled(truth) < self.leave_distance_m:
                 return (self.leave_speed_mps, 0.0)
             case _:
                 return (0.0, 0.0)
 
-    def travelled(self, s: CuState, truth: VehicleState) -> float:
+    def travelled(self, truth: VehicleState) -> float:
         """Distance (m) from where the maneuver started. 0.0 if that is not known."""
-        return 0.0 if s.origin is None else distance(vec(truth.position), s.origin)
+        return 0.0 if self.origin is None else distance(vec(truth.position), self.origin)
 
-    def done(self, s: CuState, truth: VehicleState) -> bool:
+    def done(self, truth: VehicleState) -> bool:
         """The `done` flag of ControlUnitStatus: LEAVE_BASE driven and stopped, or PARK stopped. Else False."""
         stopped = norm(vec(truth.velocity)) < STOPPED_MPS
-        match self.maneuver(s):
+        match self.executed():
             case Maneuver.LEAVE_BASE:
-                return stopped and self.travelled(s, truth) >= self.leave_distance_m
+                return stopped and self.travelled(truth) >= self.leave_distance_m
             case Maneuver.PARK:
                 return stopped
             case _:
                 return False
 
-    def control(self, s: CuState, truth: VehicleState) -> Vec:
+    def control(self, truth: VehicleState) -> Vec:
         """The acceleration (m/s^2): proportional on velocity error, limited to max_accel (brake_decel when braking)."""
-        target, velocity = self.target(s, truth), vec(truth.velocity)
+        target, velocity = self.target(truth), vec(truth.velocity)
         error = (target[0] - velocity[0], target[1] - velocity[1])
-        limit = self.brake_decel_mps2 if s.braking else self.max_accel_mps2
+        limit = self.brake_decel_mps2 if self.braking else self.max_accel_mps2
         return clamp_norm((self.gain_per_s * error[0], self.gain_per_s * error[1]), limit)
 
     def estimate(self, truth: VehicleState) -> VehicleState:

@@ -5,7 +5,7 @@ the goal changes (and invalid when there is no goal), and the trajectory
 node reads it on its own period. Real planning is a non-goal (about-larry.md §8).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, final, override
 
 from larry.nodes.guidance.geometry import Vec, vec
@@ -34,31 +34,29 @@ class Outputs:
 
 @register("guidance.straight_line_planner")
 @final
-@dataclass(frozen=True, slots=True)
-class StraightLinePlanner(AbstractNode[Vec | None, Inputs, Outputs]):
+@dataclass(slots=True)
+class StraightLinePlanner(AbstractNode[Inputs, Outputs]):
     """Plans a straight line when the goal changes (R-F-03); see the module docstring.
 
-    State: the goal of the current path (None: no path).
     Triggers: OnWrite mission only; the path start is the vehicle position at that step.
     """
 
     name: str = "planner"
-
-    @override
-    def init(self) -> Vec | None:
-        return None
+    goal: Vec | None = field(default=None, init=False)
+    """State: the goal of the current path (None: no path)."""
 
     @override
     def triggers(self) -> Triggers:
         return (OnWrite("mission"),)
 
     @override
-    def step(self, state: Vec | None, inputs: Inputs, act: Activation, /) -> tuple[Vec | None, Outputs]:
+    def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         mission, vehicle = inputs.mission.value, inputs.vehicle_state.value
         # No vehicle position means no start point: treat it as no goal.
         goal = vec(mission.goal) if mission is not None and mission.has_goal and vehicle is not None else None
-        if goal == state:
-            return state, Outputs()
+        if goal == self.goal:
+            return Outputs()
+        self.goal = goal
         if goal is None or vehicle is None:
-            return None, Outputs(Path(Header(act.t), False, (0.0, 0.0), (0.0, 0.0)))
-        return goal, Outputs(Path(Header(act.t), True, vec(vehicle.position), goal))
+            return Outputs(Path(Header(act.t), False, (0.0, 0.0), (0.0, 0.0)))
+        return Outputs(Path(Header(act.t), True, vec(vehicle.position), goal))

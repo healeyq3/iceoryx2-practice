@@ -39,21 +39,10 @@ class Outputs:
     """The next script entry or retry, whichever is first. None: neither."""
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class ScriptState:
-    """The fake operator's state: its link and its place in the script."""
-
-    link: OperatorState = field(default_factory=OperatorState)
-    start: Time = 0
-    """t0; script times are relative to it."""
-    next_order: int = 0  # index into the script
-
-
 @register("fake.operator")
 @final
-@dataclass(frozen=True, slots=True)
-class FakeOperator(AbstractNode[ScriptState, Inputs, Outputs]):
+@dataclass(slots=True)
+class FakeOperator(AbstractNode[Inputs, Outputs]):
     """A scripted operator (computer 3, sim only); see the module docstring."""
 
     script: str = ""
@@ -62,28 +51,33 @@ class FakeOperator(AbstractNode[ScriptState, Inputs, Outputs]):
     heartbeat_s: float = 1.0
     name: str = "operator"
 
+    # --- state ---
+    link: OperatorState = field(default_factory=OperatorState, init=False)
+    """The operator's end of the link (fakes.operator)."""
+    start: Time = field(default=0, init=False)
+    """t0; script times are relative to it."""
+    next_order: int = field(default=0, init=False)
+    """Index into the script of the next order to send."""
+
     def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.core.abstract)
         _ = parse_script(self.script)  # a bad script fails at config load
-
-    @override
-    def init(self) -> ScriptState:
-        return ScriptState()
 
     @override
     def triggers(self) -> Triggers:
         return (OnWrite("downlink"), Every(seconds(self.heartbeat_s), "heartbeat"))
 
     @override
-    def step(self, state: ScriptState, inputs: Inputs, act: Activation, /) -> tuple[ScriptState, Outputs]:
+    def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         t = act.t
-        start = t if act.started else state.start
+        if act.started:
+            self.start = t
         script = parse_script(self.script)
-        due = [order for at, order in script[state.next_order :] if start + seconds(at) <= t]
-        link, frames, _events = step(state.link, inputs.downlink, due, t, retry_s=self.retry_s, beat=act.ticked("heartbeat"))
-        next_order = state.next_order + len(due)
-        wakes = [p.due for p in link.outbox.pending if p.due > t]
-        if next_order < len(script):
-            wakes.append(start + seconds(script[next_order][0]))
+        due = [order for at, order in script[self.next_order :] if self.start + seconds(at) <= t]
+        self.link, frames, _events = step(self.link, inputs.downlink, due, t, retry_s=self.retry_s, beat=act.ticked("heartbeat"))
+        self.next_order += len(due)
+        wakes = [p.due for p in self.link.outbox.pending if p.due > t]
+        if self.next_order < len(script):
+            wakes.append(self.start + seconds(script[self.next_order][0]))
         wake = min(wakes, default=None)
         # WakeAt must lie in the future; a time at or before t would be due again at once.
-        return ScriptState(link, start, next_order), Outputs(frames, wake if wake is not None and wake > t else None)
+        return Outputs(frames, wake if wake is not None and wake > t else None)

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Annotated, final, override
 
 import pytest
-from toys import AlarmLog, Brake, Client, Nothing, Phases, Raiser, Sensor, Server, Watch, WatchIn
+from toys import AlarmLog, Brake, Client, Nothing, Phases, Raiser, Sensor, Server, Watch, WatchIn, instance
 
 from larry.system.graph import EventService, Graph, GraphError, Instance, RequestService, StateService, StreamService, Target
 from larry.messages import Alarm, BrakeCommand, CommandVerdict, Distance, Mission, OperatorCommand
@@ -17,7 +17,7 @@ SERVICES = {"distance": StreamService(Distance), "brake": StreamService(BrakeCom
 
 
 def test_fanout_follows_the_wiring() -> None:
-    g = Graph(SERVICES, (Instance(Sensor(), {"distance": "distance"}), Instance(Brake(), BRAKE), Instance(AlarmLog(), {"alarms": "alarms"})))
+    g = Graph(SERVICES, (instance(Sensor, {"distance": "distance"}), instance(Brake, BRAKE), instance(AlarmLog, {"alarms": "alarms"})))
     assert g.fanout[("sensor", "distance")] == (Target("brake", "distance"),)
     assert g.fanout[("brake", "alarms")] == (Target("alarm_log", "alarms"),)
     assert g.fanout[("brake", "brake")] == ()
@@ -25,7 +25,7 @@ def test_fanout_follows_the_wiring() -> None:
 
 def test_replies_reach_only_requesters_and_requests_only_the_server() -> None:
     w = {"commands": "c", "verdicts": "c"}
-    g = Graph({"c": RequestService(OperatorCommand, CommandVerdict)}, (Instance(Client(), w), Instance(Server(), w)))
+    g = Graph({"c": RequestService(OperatorCommand, CommandVerdict)}, (instance(Client, w), instance(Server, w)))
     assert g.fanout[("client", "commands")] == (Target("server", "commands"),)
     assert g.fanout[("server", "verdicts")] == (Target("client", "verdicts", only_requester=True),)
 
@@ -33,13 +33,13 @@ def test_replies_reach_only_requesters_and_requests_only_the_server() -> None:
 @pytest.mark.parametrize(
     "instances,match",
     [
-        ((Instance(Brake(), BRAKE),), "nothing writes it"),
-        ((Instance(Sensor(), {"distance": "distance"}), Instance(Sensor(name="s2"), {"distance": "distance"})), "2 writers"),
-        ((Instance(Sensor(), {}),), "not wired"),
-        ((Instance(Sensor(), {"distance": "nope"}),), "unknown service"),
-        ((Instance(Sensor(), {"distance": "brake"}),), "does not match"),
-        ((Instance(Sensor(), {"distance": "distance", "extra": "x"}),), "unknown ports"),
-        ((Instance(Sensor(), {"distance": "distance"}), Instance(Sensor(), {"distance": "distance"})), "duplicate"),
+        ((instance(Brake, BRAKE),), "nothing writes it"),
+        ((instance(Sensor, {"distance": "distance"}), instance(Sensor, {"distance": "distance"}, name="s2")), "2 writers"),
+        ((instance(Sensor, {}),), "not wired"),
+        ((instance(Sensor, {"distance": "nope"}),), "unknown service"),
+        ((instance(Sensor, {"distance": "brake"}),), "does not match"),
+        ((instance(Sensor, {"distance": "distance", "extra": "x"}),), "unknown ports"),
+        ((instance(Sensor, {"distance": "distance"}), instance(Sensor, {"distance": "distance"})), "duplicate"),
     ],
 )
 def test_wiring_errors(instances: tuple[Instance, ...], match: str) -> None:
@@ -50,17 +50,17 @@ def test_wiring_errors(instances: tuple[Instance, ...], match: str) -> None:
 def test_state_has_one_writer_events_many() -> None:
     m = {"mission": StateService(Mission)}
     with pytest.raises(GraphError, match="2 writers"):
-        _ = Graph(m, (Instance(Phases(), {"mission": "mission"}), Instance(Phases(name="p2"), {"mission": "mission"})))
-    _ = Graph({"alarms": EventService(Alarm)}, (Instance(Raiser(name="a"), {"alarms": "alarms"}), Instance(Raiser(name="b"), {"alarms": "alarms"})))
-    _ = Graph(m, (Instance(Phases(), {"mission": "mission"}), Instance(Watch(), {"mission": "mission"})))
+        _ = Graph(m, (instance(Phases, {"mission": "mission"}), instance(Phases, {"mission": "mission"}, name="p2")))
+    _ = Graph({"alarms": EventService(Alarm)}, (instance(Raiser, {"alarms": "alarms"}, name="a"), instance(Raiser, {"alarms": "alarms"}, name="b")))
+    _ = Graph(m, (instance(Phases, {"mission": "mission"}), instance(Watch, {"mission": "mission"})))
 
 
 def test_request_ports_pair_on_one_service() -> None:
     services = {"c": RequestService(OperatorCommand, CommandVerdict), "d": RequestService(OperatorCommand, CommandVerdict)}
     with pytest.raises(GraphError, match="as a request client"):
-        _ = Graph(services, (Instance(Client(), {"commands": "c", "verdicts": "d"}), Instance(Server(), {"commands": "c", "verdicts": "c"})))
+        _ = Graph(services, (instance(Client, {"commands": "c", "verdicts": "d"}), instance(Server, {"commands": "c", "verdicts": "c"})))
     with pytest.raises(GraphError, match="no server"):
-        _ = Graph(services, (Instance(Client(), {"commands": "c", "verdicts": "c"}),))
+        _ = Graph(services, (instance(Client, {"commands": "c", "verdicts": "c"}),))
 
 
 def test_port_fields_must_have_the_right_shape() -> None:
@@ -87,20 +87,16 @@ def test_port_fields_must_have_the_right_shape() -> None:
 def test_triggers_must_name_inputs() -> None:
     @final
     @dataclass(frozen=True, slots=True)
-    class Typo(AbstractNode[None, WatchIn, Nothing]):
+    class Typo(AbstractNode[WatchIn, Nothing]):
         name: str = "typo"
-
-        @override
-        def init(self) -> None:
-            return None
 
         @override
         def triggers(self) -> Triggers:
             return (OnWrite("misison"),)
 
         @override
-        def step(self, state: None, _inputs: WatchIn, _act: Activation, /) -> tuple[None, Nothing]:
-            return state, Nothing()
+        def step(self, _inputs: WatchIn, _act: Activation, /) -> Nothing:
+            return Nothing()
 
     with pytest.raises(TypeError, match="unknown input 'misison'"):
         _ = Typo()

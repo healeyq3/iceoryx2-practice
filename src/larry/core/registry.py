@@ -15,7 +15,7 @@ from typing import Any
 
 from larry.core.node import AbstractNode
 
-type NodeClass = type[AbstractNode[Any, Any, Any]]
+type NodeClass = type[AbstractNode[Any, Any]]
 
 _KINDS: dict[str, NodeClass] = {}
 """Kind key -> node class. Filled by `register` at import time."""

@@ -14,7 +14,7 @@ Requirements: `about-larry.md` §2, §3, §5. How each node is triggered: `archi
 | `battery_monitor` (`health.battery_monitor`) | Alarm.BATTERY_LOW, once | `larry.nodes.health.battery_monitor` |
 | `emergency_brake` (`safety.emergency_brake`) | the brake, and Alarm.OBSTACLE_TOO_CLOSE | `larry.nodes.safety.emergency_brake` |
 
-All are pure step functions. The State inputs (`Latest[T]`) give each node the latest vehicle state, mission, path and obstacle picture; no node keeps copies of other nodes' values.
+Each keeps its own state (fields with `init=False`); the trajectory keeps none. The State inputs (`Latest[T]`) give each node the latest vehicle state, mission, path and obstacle picture; no node keeps copies of other nodes' values.
 The brake reads the raw ultrasonic samples at their own time t, so R-N-02 holds with no extra node in the path.
 
 ## 2 Phases and authority handover

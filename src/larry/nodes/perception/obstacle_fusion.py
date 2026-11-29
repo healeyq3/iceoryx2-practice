@@ -12,7 +12,7 @@ asynchronous streams needs it.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Final, final, override
 
 from larry.core.clock import Duration, Time, seconds
@@ -66,27 +66,18 @@ class Outputs:
     obstacle: Annotated[Obstacle | None, StateOut(Obstacle)] = None
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class Samples:
-    """The latest sample of each source (None: none yet)."""
-
-    ultrasonic: Distance | None = None
-    lidar: Distance | None = None
-
-
 @register("perception.obstacle_fusion")
 @final
-@dataclass(frozen=True, slots=True)
-class ObstacleFusion(AbstractNode[Samples, Inputs, Outputs]):
+@dataclass(slots=True)
+class ObstacleFusion(AbstractNode[Inputs, Outputs]):
     """Writes the fused obstacle picture on each sample and each sensor deadline; see the module docstring."""
 
     max_age_s: float = 0.25  # 2.5 periods at 10 Hz
     name: str = "obstacle_fusion"
-
-    @override
-    def init(self) -> Samples:
-        return Samples()
+    ultrasonic: Distance | None = field(default=None, init=False)
+    """State: the latest ultrasonic sample (None: none yet)."""
+    lidar: Distance | None = field(default=None, init=False)
+    """State: the latest lidar sample (None: none yet)."""
 
     @override
     def triggers(self) -> Triggers:
@@ -94,13 +85,12 @@ class ObstacleFusion(AbstractNode[Samples, Inputs, Outputs]):
         return (OnWrite("ultrasonic"), OnWrite("lidar"), Deadline("ultrasonic", age), Deadline("lidar", age))
 
     @override
-    def step(self, state: Samples, inputs: Inputs, act: Activation, /) -> tuple[Samples, Outputs]:
-        samples = Samples(
-            inputs.ultrasonic[-1] if inputs.ultrasonic else state.ultrasonic,
-            inputs.lidar[-1] if inputs.lidar else state.lidar,
-        )
+    def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
+        if inputs.ultrasonic:
+            self.ultrasonic = inputs.ultrasonic[-1]
+        if inputs.lidar:
+            self.lidar = inputs.lidar[-1]
         # No picture at t0, even if a sample arrives at t0: the next sample or deadline writes the first one.
         if act.started:
-            return samples, Outputs()
-        picture = fuse([(ULTRASONIC, samples.ultrasonic), (LIDAR, samples.lidar)], act.t, seconds(self.max_age_s))
-        return samples, Outputs(picture)
+            return Outputs()
+        return Outputs(fuse([(ULTRASONIC, self.ultrasonic), (LIDAR, self.lidar)], act.t, seconds(self.max_age_s)))

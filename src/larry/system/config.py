@@ -164,7 +164,7 @@ def _params(where: str, cls: type, params: Table) -> Table:
 
 
 def _instances(data: Table) -> tuple[Instance, ...]:
-    """One Instance per enabled `[nodes.X]` table: the registered kind, built with its params, plus its wiring."""
+    """One Instance per enabled `[nodes.X]` table: the registered kind, its checked params, and its wiring."""
     registry = kinds()
     out: list[Instance] = []
     for name, node in _table("nodes", data.get("nodes", {})).items():
@@ -178,7 +178,9 @@ def _instances(data: Table) -> tuple[Instance, ...]:
         cls = registry[node["kind"]]
         params = _params(f"{where}.params", cls, _table(f"{where}.params", node.get("params", {})))
         wiring = _table(f"{where}.wiring", node.get("wiring", {}))
-        out.append(Instance(cls(name=name, **params), {str(k): str(v) for k, v in wiring.items()}))
+        inst = Instance(name, cls, params, {str(k): str(v) for k, v in wiring.items()})
+        _ = inst.triggers  # makes a node once: its own checks (__check_init__) run at load
+        out.append(inst)
     return tuple(out)
 
 
@@ -339,7 +341,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(f"invalid config: {e}")
     print(f"ok: {len(resolved.graph.instances)} nodes, {len(resolved.graph.services)} services, hash={resolved.hash}")
     for inst in resolved.graph.instances:
-        print(f"  {inst.name:20s} {type(inst.node).__name__}")
+        print(f"  {inst.name:20s} {inst.node_type.__name__}")
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(resolved.artifact(), indent=2, sort_keys=True) + "\n")

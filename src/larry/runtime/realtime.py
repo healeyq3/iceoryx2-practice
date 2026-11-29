@@ -53,7 +53,7 @@ def run_realtime(
     t0 is `clock.now()` at the call: the Start activation and the timer phases count from it.
 
     Args:
-        runner: the node, its state not yet started (`run_realtime` calls `runner.start()`).
+        runner: the node, not yet stepped.
         waiter: blocks on the iceoryx2 WaitSet; it watches the services in `ports_of` and the shutdown signal.
         clock: the source of t for every step (monotonic; the node never reads it).
         shutdown: set by the signal handler; checked once per pass.
@@ -65,8 +65,7 @@ def run_realtime(
         The stats of the run.
     """
     stats = RealTimeStats()
-    runner.start()
-    schedule = Schedule.of(runner.instance.node.triggers(), clock.now())
+    schedule = Schedule.of(runner.instance.triggers, clock.now())
     while not shutdown.requested and not (stop is not None and stop(stats)):
         # Sleep until a watched input is notified, or the next timer or deadline is due.
         next_due = schedule.next_time()

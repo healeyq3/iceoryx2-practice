@@ -80,24 +80,10 @@ class Outputs:
     """The next retry of an unacknowledged command. None: nothing pending."""
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class BridgeState:
-    """What the CU bridge carries from one step to the next."""
-
-    seq: int = 0
-    """The next MAVLink sequence number (0..255)."""
-    outbox: Outbox = field(default_factory=Outbox)
-    """Brake and maneuver commands waiting for their ack."""
-    maneuver: Maneuver | None = None  # the last maneuver put in the outbox
-    status: tuple[Maneuver, bool] | None = None  # the last cu_status written
-    connected: bool | None = None  # None: not heard yet
-
-
 @register("bridge.control_unit")
 @final
-@dataclass(frozen=True, slots=True)
-class ControlUnitBridge(AbstractNode[BridgeState, Inputs, Outputs]):
+@dataclass(slots=True)
+class ControlUnitBridge(AbstractNode[Inputs, Outputs]):
     """The MU end of the control-unit link (R-F-02, R-F-03, R-F-04, R-I-01..03).
 
     The module docstring maps each trigger to what it does. One step: read the
@@ -110,9 +96,17 @@ class ControlUnitBridge(AbstractNode[BridgeState, Inputs, Outputs]):
     link_timeout_s: float = 3.0
     name: str = "cu_bridge"
 
-    @override
-    def init(self) -> BridgeState:
-        return BridgeState()
+    # --- state ---
+    seq: int = field(default=0, init=False)
+    """The next MAVLink sequence number (0..255)."""
+    outbox: Outbox = field(default_factory=Outbox, init=False)
+    """Brake and maneuver commands waiting for their ack."""
+    maneuver: Maneuver | None = field(default=None, init=False)
+    """The last maneuver put in the outbox."""
+    status: tuple[Maneuver, bool] | None = field(default=None, init=False)
+    """The last cu_status written, without its stamp."""
+    connected: bool | None = field(default=None, init=False)
+    """The link state last written. None: not heard yet."""
 
     @override
     def triggers(self) -> Triggers:
@@ -126,9 +120,9 @@ class ControlUnitBridge(AbstractNode[BridgeState, Inputs, Outputs]):
         )
 
     @override
-    def step(self, state: BridgeState, inputs: Inputs, act: Activation, /) -> tuple[BridgeState, Outputs]:
+    def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         t = act.t
-        outbox, connected = state.outbox, state.connected
+        connected = self.connected
         vehicle: VehicleState | None = None
         status: ControlUnitStatus | None = None
         # 1. Downlink: the latest state and status win; an ack ends its command's retries.
@@ -140,35 +134,35 @@ class ControlUnitBridge(AbstractNode[BridgeState, Inputs, Outputs]):
             elif isinstance(m, CuStatus):
                 status = cu_status_from_mavlink(m, t) or status
             elif isinstance(m, CommandAck):
-                outbox = outbox.acked(command_id(m))
+                self.outbox = self.outbox.acked(command_id(m))
         if act.missed("downlink") and connected:
             connected = False
 
         # 2. New commands go into the outbox; `due` below sends them at once.
         for b in inputs.brake:
             if b.engaged:
-                outbox, _ = outbox.submit(*brake_params(b), t)
-        maneuver = state.maneuver
+                self.outbox, _ = self.outbox.submit(*brake_params(b), t)
         request = inputs.maneuver.value
-        if request is not None and request.maneuver != maneuver:  # a handover: send once, reliably
-            outbox, _ = outbox.submit(*maneuver_params(request), t)
-            maneuver = Maneuver(request.maneuver)
+        if request is not None and request.maneuver != self.maneuver:  # a handover: send once, reliably
+            self.outbox, _ = self.outbox.submit(*maneuver_params(request), t)
+            self.maneuver = Maneuver(request.maneuver)
 
         # 3. Uplink: the latest setpoint only (older ones are obsolete), then commands, then a heartbeat.
         send: list[MavMessage] = [guidance_to_mavlink(g, CONTROL_UNIT) for g in inputs.guidance[-1:]]
-        outbox, commands = outbox.due(t, seconds(self.retry_s), CONTROL_UNIT)
+        self.outbox, commands = self.outbox.due(t, seconds(self.retry_s), CONTROL_UNIT)
         send += commands
         if act.ticked("heartbeat") or act.started:
             send.append(heartbeat(dialect.MAV_TYPE_ONBOARD_CONTROLLER))
-        seq, frames = pack(send, MISSION_UNIT, state.seq, t)
+        self.seq, frames = pack(send, MISSION_UNIT, self.seq, t)
 
         # 4. State outputs, only on change. `key` drops the stamp, so a repeated status is not a change.
-        key = (Maneuver(status.maneuver), status.done) if status is not None else state.status
+        key = (Maneuver(status.maneuver), status.done) if status is not None else self.status
         out = Outputs(
             uplink=frames,
             vehicle_state=vehicle,
-            cu_status=status if status is not None and key != state.status else None,
-            cu_link=LinkStatus(Header(t), connected) if connected is not None and connected != state.connected else None,
-            wake=min((p.due for p in outbox.pending), default=None),
+            cu_status=status if status is not None and key != self.status else None,
+            cu_link=LinkStatus(Header(t), connected) if connected is not None and connected != self.connected else None,
+            wake=min((p.due for p in self.outbox.pending), default=None),
         )
-        return BridgeState(seq, outbox, maneuver, key, connected), out
+        self.status, self.connected = key, connected
+        return out

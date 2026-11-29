@@ -5,7 +5,7 @@ The math is in `lockstep.md` §5–7. The requirements are in `about-larry.md`.
 
 ## 1 The model in five sentences
 
-1. A **node** is a pure step function: `(state', outputs) = step(state, inputs, activation)`. It never touches a clock, a transport, or a service name.
+1. A **node** is a deterministic step: `outputs = node.step(inputs, activation)`. It keeps its own state, and it never touches a clock, a transport, or a service name.
 2. **Ports** are what a node exchanges (data flow). There are four kinds: Stream, State, Event, Request.
 3. **Triggers** are what makes a node step (control flow): `Every`, `OnWrite`, `Deadline`, and the `WakeAt` output. The node that steps declares them.
 4. **Time is t only.** A write stamped t triggers its readers at the same t. Inside an instant, the conductor orders the steps in *waves*; nodes never see the waves.
@@ -124,7 +124,8 @@ Sim (`configs/sim.toml`, package `fakes`): `sim_world` (dynamics, a wall, sensor
 | Services created by the launcher, sized from the graph | Blackboards need their creator first; defaults are small (2-sample buffers). | `IoxServices` |
 | Step, then commit (two barriers per wave) | A State keeps only its latest value: without the step barrier, a reader could see a write of its own wave. | `runtime/runner.py`, `runtime/sim.py` |
 | The conductor sees no data | "The external runner owns time only." Commits report port names, replied clients, and WakeAt. | `runtime/runner.py` (`Commit`), `runtime/remote.py` |
-| Each node records its own steps | One node per process: no recorder process; replay is the step function on the record. | `record/recording.py`, `tests/test_replay.py` |
+| Each node records its own steps | One node per process: no recorder process; replay is a fresh node stepped on the record. | `record/recording.py`, `tests/test_replay.py` |
+| A node keeps its own state; the graph holds only its recipe | Reads as plain code (`self.phase = ...`), with no state threaded through `step`. Determinism needs only that outputs depend on the params and the (inputs, act) since construction. Each runner and each replay makes its own node (`Instance.make()`), so no two runs share state. Params are init fields; state is `init=False` fields; a stateless node stays frozen. | `core/node.py`, `system/graph.py`, `tests/test_sim.py::test_two_runs_of_one_graph_share_no_node_state` |
 | Strict typing, 0 errors and 0 warnings | Asked for; generated messages declare their field types. | `tests/test_types.py` |
 
 ## 8 Open items

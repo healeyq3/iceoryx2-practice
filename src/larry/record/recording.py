@@ -115,7 +115,7 @@ def encode_inputs(instance: Instance, inputs: object) -> dict[str, Json]:
 
 def decode_inputs(instance: Instance, j: Mapping[str, Json]) -> object:
     """{port: JSON} -> the node's Inputs object, as the step saw it. Replay calls it for each step."""
-    return instance.node.inputs(**{port: decode_value(spec, j[port]) for port, spec in instance.inputs.items()})
+    return instance.node_type.inputs(**{port: decode_value(spec, j[port]) for port, spec in instance.inputs.items()})
 
 
 def encode_outputs(instance: Instance, outputs: object) -> dict[str, Json]:
@@ -125,7 +125,7 @@ def encode_outputs(instance: Instance, outputs: object) -> dict[str, Json]:
     outputs and compares the two dicts.
     """
     out = {port: encode_value(spec, getattr(outputs, port)) for port, spec in instance.outputs.items()}
-    if (wake := wake_at_field(instance.node.outputs)) is not None:
+    if (wake := wake_at_field(instance.node_type.outputs)) is not None:
         out[wake] = getattr(outputs, wake)
     return out
 

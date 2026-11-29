@@ -9,7 +9,7 @@ reproducible. Jitter can reorder frames, as UDP can.
 Triggers: each frame written (OnWrite tx), and WakeAt for the next delivery.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Final, final, override
 
 from larry.core.clock import Time, seconds
@@ -54,11 +54,10 @@ class InFlight:
 
 @register("fake.link")
 @final
-@dataclass(frozen=True, slots=True)
-class Link(AbstractNode[tuple[tuple[InFlight, ...], int], Inputs, Outputs]):
+@dataclass(slots=True)
+class Link(AbstractNode[Inputs, Outputs]):
     """One direction of a link (sim only); see the module docstring.
 
-    State: the frames in flight, sorted by arrival; and the count of frames sent.
     Triggers: OnWrite tx (a frame to send), and WakeAt (the next arrival).
     """
 
@@ -69,31 +68,30 @@ class Link(AbstractNode[tuple[tuple[InFlight, ...], int], Inputs, Outputs]):
     loss: float = 0.0  # probability that a frame is lost
     seed: int = 0
     name: str = "link"
+    flying: list[InFlight] = field(default_factory=list[InFlight], init=False)
+    """State: the frames in flight, sorted by arrival."""
+    sent: int = field(default=0, init=False)
+    """State: the count of frames sent (lost ones too): it seeds each frame's draws."""
 
     def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.core.abstract)
         if not 0.0 <= self.loss < 1.0 or self.latency_s <= 0.0 or self.jitter_s < 0.0:
             raise ValueError(f"{self.name}: need 0 <= loss < 1, latency_s > 0, jitter_s >= 0")
 
     @override
-    def init(self) -> tuple[tuple[InFlight, ...], int]:
-        return (), 0
-
-    @override
     def triggers(self) -> Triggers:
         return (OnWrite("tx"),)
 
     @override
-    def step(self, state: tuple[tuple[InFlight, ...], int], inputs: Inputs, act: Activation, /) -> tuple[tuple[tuple[InFlight, ...], int], Outputs]:
-        flying, sent = list(state[0]), state[1]
+    def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         for frame in inputs.tx:
             # One generator per frame: the draws depend on (t, frame count) only, so a run replays exactly.
-            r = rng(self.seed, LINK_NOISE, act.t, sent)
+            r = rng(self.seed, LINK_NOISE, act.t, self.sent)
             lost = r.random() < self.loss
             delay = seconds(self.latency_s + self.jitter_s * r.random())
             if not lost:
-                flying.append(InFlight(act.t + delay, sent, frame))
-            sent += 1
-        flying.sort(key=lambda f: (f.arrives, f.n))
-        arrived = tuple(f.frame for f in flying if f.arrives <= act.t)
-        rest = tuple(f for f in flying if f.arrives > act.t)
-        return (rest, sent), Outputs(arrived, rest[0].arrives if rest else None)
+                self.flying.append(InFlight(act.t + delay, self.sent, frame))
+            self.sent += 1
+        self.flying.sort(key=lambda f: (f.arrives, f.n))
+        arrived = tuple(f.frame for f in self.flying if f.arrives <= act.t)
+        self.flying = [f for f in self.flying if f.arrives > act.t]
+        return Outputs(arrived, self.flying[0].arrives if self.flying else None)

@@ -27,6 +27,7 @@ from typing import Any, final
 
 from larry.core.message import Message
 from larry.core.node import AbstractNode
+from larry.core.triggers import Triggers
 from larry.core.ports import (
     EventIn,
     EventOut,
@@ -98,29 +99,39 @@ class GraphError(ValueError):
 @final
 @dataclass(frozen=True)
 class Instance:
-    """A node plus its wiring (port name -> service name).
+    """One node of the system: how to make it (its type and params) plus its wiring (port name -> service name).
 
     The config (larry.system.config) builds one per enabled `[nodes.X]` table.
-    The runner, the recorder and replay read the node and its ports from here.
+    It holds no node object: a node keeps state, so each runner and each replay
+    makes its own with `make()`, and no two runs share one.
     """
 
-    node: AbstractNode[Any, Any, Any]
+    name: str
+    """The instance name (the `[nodes.X]` key)."""
+    node_type: type[AbstractNode[Any, Any]]
+    """The registered node class of the instance's `kind`."""
+    params: Mapping[str, Any] = field(default_factory=dict[str, Any])
+    """The checked params (larry.system.config._params): the node's init fields except `name`."""
     wiring: Mapping[str, str] = field(default_factory=dict[str, str])
 
-    @property
-    def name(self) -> str:
-        """The instance name (`node.name`)."""
-        return self.node.name
+    def make(self) -> AbstractNode[Any, Any]:
+        """A new node, in its initial state."""
+        return self.node_type(name=self.name, **self.params)
+
+    @cached_property
+    def triggers(self) -> Triggers:
+        """The node's triggers (they depend on its params only), for the Schedule and the waiter."""
+        return self.make().triggers()
 
     @cached_property
     def inputs(self) -> dict[str, InSpec]:
         """Input port name -> spec, from the node's Inputs dataclass."""
-        return input_ports(self.node.inputs)
+        return input_ports(self.node_type.inputs)
 
     @cached_property
     def outputs(self) -> dict[str, OutSpec]:
         """Output port name -> spec, from the node's Outputs dataclass (WakeAt excluded)."""
-        return output_ports(self.node.outputs)
+        return output_ports(self.node_type.outputs)
 
     def service(self, port: str) -> str:
         """The service that `port` is wired to. Raises GraphError if it is not wired."""

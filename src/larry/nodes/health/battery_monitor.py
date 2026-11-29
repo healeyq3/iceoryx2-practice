@@ -6,7 +6,7 @@ writers (the brake raises OBSTACLE_TOO_CLOSE on the same service).
 The flag latches: the battery does not recharge outside the base.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, final, override
 
 from larry.messages import Alarm, Battery
@@ -32,9 +32,9 @@ class Outputs:
 
 @register("health.battery_monitor")
 @final
-@dataclass(frozen=True, slots=True)
-class BatteryMonitor(AbstractNode[bool, Inputs, Outputs]):
-    """Raises BATTERY_LOW once (R-F-05). State: True after the alarm was raised.
+@dataclass(slots=True)
+class BatteryMonitor(AbstractNode[Inputs, Outputs]):
+    """Raises BATTERY_LOW once (R-F-05).
 
     A NaN charge also raises the alarm (the comparison with `low` fails).
     """
@@ -42,18 +42,17 @@ class BatteryMonitor(AbstractNode[bool, Inputs, Outputs]):
     low: float = 0.2
     """Threshold, as a fraction of full charge."""
     name: str = "battery_monitor"
-
-    @override
-    def init(self) -> bool:
-        return False
+    raised: bool = field(default=False, init=False)
+    """State: the alarm was raised."""
 
     @override
     def triggers(self) -> Triggers:
         return (OnWrite("battery"),)
 
     @override
-    def step(self, state: bool, inputs: Inputs, _act: Activation, /) -> tuple[bool, Outputs]:
+    def step(self, inputs: Inputs, _act: Activation, /) -> Outputs:
         b = inputs.battery.value
-        if state or b is None or b.charge >= self.low:
-            return state, Outputs()
-        return True, Outputs(frozenset({Alarm.BATTERY_LOW}))
+        if self.raised or b is None or b.charge >= self.low:
+            return Outputs()
+        self.raised = True
+        return Outputs(frozenset({Alarm.BATTERY_LOW}))

@@ -86,10 +86,10 @@ class Outputs:
 @register("guidance.trajectory")
 @final
 @dataclass(frozen=True, slots=True)
-class Trajectory(AbstractNode[None, Inputs, Outputs]):
+class Trajectory(AbstractNode[Inputs, Outputs]):
     """Velocity setpoints along the path (R-F-03, R-N-01); the module docstring has the rules.
 
-    Stateless. Triggers: Every 1/`rate_hz`: guidance is periodic, so it does
+    Stateless (so frozen). Triggers: Every 1/`rate_hz`: guidance is periodic, so it does
     not react to each vehicle state.
     """
 
@@ -104,17 +104,13 @@ class Trajectory(AbstractNode[None, Inputs, Outputs]):
     name: str = "trajectory"
 
     @override
-    def init(self) -> None:
-        return None
-
-    @override
     def triggers(self) -> Triggers:
         return (Every(seconds(1.0 / self.rate_hz)),)
 
     @override
-    def step(self, state: None, inputs: Inputs, act: Activation, /) -> tuple[None, Outputs]:
+    def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         v = self.setpoint(inputs, act.t)
-        return state, Outputs(() if v is None else (Guidance(Header(act.t), v),))
+        return Outputs(() if v is None else (Guidance(Header(act.t), v),))
 
     def setpoint(self, inputs: Inputs, t: Time) -> Vec | None:
         """The velocity setpoint at t (m/s). None: no authority, write nothing. (0, 0): hold."""

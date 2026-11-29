@@ -11,9 +11,9 @@ from collections.abc import Callable
 import iceoryx2 as iox2
 import pytest
 from test_sim import brake_graph, request_graph
-from toys import MS, AlarmLog, Phases, Raiser, Watch
+from toys import MS, AlarmLog, Phases, Raiser, Watch, instance
 
-from larry.system.graph import EventService, Graph, Instance, StateService
+from larry.system.graph import EventService, Graph, StateService
 from larry.runtime.runner import NodeRunner, StepRecord
 from larry.messages import Alarm, Mission
 from larry.runtime.sim import AbstractNodeRunner, Conductor, LocalRunner, local
@@ -44,12 +44,12 @@ def records(graph: Graph, until: int, iox: bool) -> list[tuple[str, object, str,
 
 def state_graph() -> Graph:
     s = {"mission": StateService(Mission)}
-    return Graph(s, (Instance(Phases(), {"mission": "mission"}), Instance(Watch(), {"mission": "mission"}), Instance(Watch(name="w2", on_write=True), {"mission": "mission"})))
+    return Graph(s, (instance(Phases, {"mission": "mission"}), instance(Watch, {"mission": "mission"}), instance(Watch, {"mission": "mission"}, name="w2", on_write=True)))
 
 
 def event_graph() -> Graph:
     s = {"alarms": EventService(Alarm)}
-    return Graph(s, (Instance(Raiser(name="a", alarm=1), {"alarms": "alarms"}), Instance(Raiser(name="b", alarm=2, period_ns=300 * MS), {"alarms": "alarms"}), Instance(AlarmLog(), {"alarms": "alarms"})))
+    return Graph(s, (instance(Raiser, {"alarms": "alarms"}, name="a", alarm=1), instance(Raiser, {"alarms": "alarms"}, name="b", alarm=2, period_ns=300 * MS), instance(AlarmLog, {"alarms": "alarms"})))
 
 
 @pytest.mark.parametrize("make", [brake_graph, state_graph, event_graph, request_graph], ids=lambda f: f.__name__)

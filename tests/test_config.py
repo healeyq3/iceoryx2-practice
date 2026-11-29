@@ -37,7 +37,7 @@ def test_services_of_every_kind() -> None:
     assert g.services["alarms"] == EventService(Alarm)
     assert g.services["mission"] == StateService(Mission)
     assert g.services["commands"] == RequestService(OperatorCommand, CommandVerdict)
-    assert g.instance("sensor").node == toys.Sensor(period_ns=50_000_000, name="sensor")
+    assert g.instance("sensor").make() == toys.Sensor(period_ns=50_000_000, name="sensor")
 
 
 @pytest.mark.parametrize(

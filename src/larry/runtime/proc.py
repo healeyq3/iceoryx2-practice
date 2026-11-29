@@ -38,7 +38,7 @@ type How = Literal["data", "event", "reply"]
 
 def watched(instance: Instance) -> tuple[list[tuple[str, How]], dict[str, tuple[str, ...]]]:
     """The inputs a real-time node waits on (those its triggers name): (service, how) and service -> ports."""
-    ports = {tr.port for tr in instance.node.triggers() if isinstance(tr, (OnWrite, Deadline))}
+    ports = {tr.port for tr in instance.triggers if isinstance(tr, (OnWrite, Deadline))}
     out: list[tuple[str, How]] = []
     ports_of: dict[str, tuple[str, ...]] = {}
     for port in sorted(ports):

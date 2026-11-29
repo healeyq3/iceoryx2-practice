@@ -5,7 +5,7 @@
 
 One JSON line per command, one per answer. The channel carries times, causes
 and port names only (the Commit report); data goes over iceoryx2, as on the
-vehicle. Commands: start, step(t, causes), commit, stop.
+vehicle. Commands: step(t, causes), commit, stop.
 
 `begin_*` writes the command and returns; `end_*` reads the answer. The
 conductor begins a phase on every runner of a wave before it ends any, so the
@@ -103,9 +103,6 @@ def serve(runner: NodeRunner, commands: IO[str], answers: IO[str]) -> None:
         cmd: dict[str, Any] = json.loads(line)
         try:
             match cmd["op"]:
-                case "start":
-                    runner.start()
-                    answer({"ok": True})
                 case "step":
                     runner.step(decode_activation(cmd["act"]))
                     answer({"ok": True})
@@ -163,14 +160,6 @@ class RemoteRunner(AbstractNodeRunner):
         if "error" in d:
             raise RemoteError(str(d["error"]))
         return d
-
-    @override
-    def begin_start(self) -> None:
-        self._send({"op": "start"})
-
-    @override
-    def end_start(self) -> None:
-        _ = self._receive()
 
     @override
     def begin_step(self, act: Activation) -> None:

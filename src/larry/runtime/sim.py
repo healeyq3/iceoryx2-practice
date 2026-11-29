@@ -52,7 +52,7 @@ class ZeroDelayLoop(RuntimeError):
 
 
 class AbstractNodeRunner(Module, abc.ABC):
-    """The conductor's handle on one node: start it, step it, commit it, close it.
+    """The conductor's handle on one node: step it, commit it, close it.
 
     Each phase is split in two. `begin_*` may return before the work is done (a remote
     runner only sends the command); `end_*` waits for it. The conductor begins a phase on
@@ -62,14 +62,6 @@ class AbstractNodeRunner(Module, abc.ABC):
     """
 
     __slots__ = ()
-
-    @abc.abstractmethod
-    def begin_start(self) -> None:
-        """Begin `NodeRunner.start` (make the node's initial state)."""
-
-    @abc.abstractmethod
-    def end_start(self) -> None:
-        """Wait until the start is done."""
 
     @abc.abstractmethod
     def begin_step(self, act: Activation) -> None:
@@ -101,14 +93,6 @@ class LocalRunner(AbstractNodeRunner):
     def __init__(self, runner: NodeRunner) -> None:
         self._runner = runner
         self._commit: Commit | None = None
-
-    @override
-    def begin_start(self) -> None:
-        self._runner.start()
-
-    @override
-    def end_start(self) -> None:
-        pass
 
     @override
     def begin_step(self, act: Activation) -> None:
@@ -152,7 +136,11 @@ class Conductor:
 
     It keeps the trigger state (a Schedule) of every node, and drives one runner per
     instance through instants and waves (the module docstring). It never sees data,
-    only each commit's report. The constructor starts every node (t0: the Start activation).
+    only each commit's report.
+
+    No start handshake is needed: every node is due at t0 (the Start cause), so the
+    first wave holds every node, and its step barrier returns only when every runner
+    exists, with its endpoints open. So no write is committed before every reader exists.
 
     Who uses it: `local` (tests, `--local`), and `larry.runtime.launch` in sim mode with
     one RemoteRunner per node process. Both give the same steps, line for line.
@@ -165,13 +153,9 @@ class Conductor:
             raise ValueError(f"runners and graph instances differ: {missing}")
         self.graph = graph
         self.runners = dict(runners)
-        self.schedules = {i.name: Schedule.of(i.node.triggers(), t0) for i in graph.instances}
+        self.schedules = {i.name: Schedule.of(i.triggers, t0) for i in graph.instances}
         self.t = t0
         self._on_wave = on_wave
-        for r in self.runners.values():
-            r.begin_start()
-        for r in self.runners.values():
-            r.end_start()
 
     def next_time(self) -> Time | None:
         """The earliest time any node is due (a timer, a deadline, a WakeAt); None if no node will ever step again."""

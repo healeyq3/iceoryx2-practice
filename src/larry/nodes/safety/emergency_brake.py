@@ -12,7 +12,7 @@ The brake latches: clearing it is the operator's job (not modelled yet: roadmap 
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, final, override
 
 from larry.core.clock import seconds
@@ -39,43 +39,36 @@ class Outputs:
     """OBSTACLE_TOO_CLOSE when a sample engages the brake (not on a sensor timeout)."""
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class BrakeState:
-    seen: bool = False
-    """A sample has arrived: from then on a silent sensor engages the brake."""
-    engaged: bool = False
-    """Latched: once engaged, the node writes nothing more."""
-
-
 @register("safety.emergency_brake")
 @final
-@dataclass(frozen=True, slots=True)
-class EmergencyBrake(AbstractNode[BrakeState, Inputs, Outputs]):
+@dataclass(slots=True)
+class EmergencyBrake(AbstractNode[Inputs, Outputs]):
     """The emergency brake (R-F-04, R-N-02); the module docstring has the rules."""
 
     threshold_m: float = 5.0
     """A sample nearer than this engages the brake (m)."""
     timeout_s: float = 0.25  # 2.5 periods of the 10 Hz ultrasonic sensor
     name: str = "emergency_brake"
-
-    @override
-    def init(self) -> BrakeState:
-        return BrakeState()
+    seen: bool = field(default=False, init=False)
+    """State: a sample has arrived. From then on a silent sensor engages the brake."""
+    engaged: bool = field(default=False, init=False)
+    """State, latched: once engaged, the node writes nothing more."""
 
     @override
     def triggers(self) -> Triggers:
         return (OnWrite("distance"), Deadline("distance", seconds(self.timeout_s)))
 
     @override
-    def step(self, state: BrakeState, inputs: Inputs, act: Activation, /) -> tuple[BrakeState, Outputs]:
-        seen = state.seen or bool(inputs.distance)
-        if state.engaged:
-            return BrakeState(seen, True), Outputs()
+    def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
+        was_seen = self.seen
+        self.seen = self.seen or bool(inputs.distance)
+        if self.engaged:
+            return Outputs()
         close = [d.distance_m for d in inputs.distance if d.distance_m < self.threshold_m]
         if close:
-            brake = BrakeCommand(Header(act.t), True, close[0])
-            return BrakeState(seen, True), Outputs((brake,), frozenset({Alarm.OBSTACLE_TOO_CLOSE}))
-        if act.missed("distance") and state.seen:
-            return BrakeState(seen, True), Outputs((BrakeCommand(Header(act.t), True, math.nan),))
-        return BrakeState(seen, False), Outputs()
+            self.engaged = True
+            return Outputs((BrakeCommand(Header(act.t), True, close[0]),), frozenset({Alarm.OBSTACLE_TOO_CLOSE}))
+        if act.missed("distance") and was_seen:
+            self.engaged = True
+            return Outputs((BrakeCommand(Header(act.t), True, math.nan),))
+        return Outputs()

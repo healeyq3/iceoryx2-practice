@@ -5,7 +5,7 @@
 
 Replay is the step function applied to the record (larry.record.recording): the
 node is built from the recorded config (after checking that every message
-layout is still the recorded one), starts from init(), and steps with
+layout is still the recorded one), makes a fresh node, and steps it with
 each recorded activation and inputs. No transport, no clock, no other node:
 a real-time run (not deterministic) replays exactly, because its
 nondeterminism (arrival times, order) is in the record.
@@ -70,11 +70,10 @@ def replay(rec: Recording, params: dict[str, Any] | None = None) -> ReplayResult
         changed = sorted(k for k in now.keys() | rec.schema_hashes.keys() if now.get(k) != rec.schema_hashes.get(k))
         raise ConfigError(f"{rec.node}: message layouts changed since recording: {changed}; the recorded bytes cannot be read")
     instance = resolved.graph.instance(rec.node)
-    node = instance.node
-    state = node.init()
+    node = instance.make()
     t0 = rec.steps[0][0].t if rec.steps else 0
     for k, (act, inputs, recorded) in enumerate(rec.steps):
-        state, outputs = node.step(state, decode_inputs(instance, inputs), act)
+        outputs = node.step(decode_inputs(instance, inputs), act)
         replayed = encode_outputs(instance, outputs)
         for port in recorded:
             if replayed[port] != recorded[port]:

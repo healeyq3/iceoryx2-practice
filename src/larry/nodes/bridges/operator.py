@@ -81,22 +81,10 @@ class Outputs:
     """Written only when the link goes up or down."""
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class BridgeState:
-    """What the operator bridge carries from one step to the next."""
-
-    seq: int = 0  # MAVLink sequence number
-    request_seq: int = 0  # the last request sent to the mission
-    replies: Replies = field(default_factory=Replies)
-    last_answered: int = 0  # command ID, for LARRY_STATUS
-    connected: bool | None = None  # None: not heard yet
-
-
 @register("bridge.operator")
 @final
-@dataclass(frozen=True, slots=True)
-class OperatorBridge(AbstractNode[BridgeState, Inputs, Outputs]):
+@dataclass(slots=True)
+class OperatorBridge(AbstractNode[Inputs, Outputs]):
     """The MU end of the operator link (R-F-06, R-F-07, R-I-01..03); see the module docstring.
 
     Triggers: OnWrite uplink and verdicts, Deadline uplink, Every heartbeat and telemetry.
@@ -109,9 +97,17 @@ class OperatorBridge(AbstractNode[BridgeState, Inputs, Outputs]):
     link_timeout_s: float = 5.0
     name: str = "operator_bridge"
 
-    @override
-    def init(self) -> BridgeState:
-        return BridgeState()
+    # --- state ---
+    seq: int = field(default=0, init=False)
+    """The next MAVLink sequence number (0..255)."""
+    request_seq: int = field(default=0, init=False)
+    """The seq of the last request sent to the mission."""
+    replies: Replies = field(default_factory=Replies, init=False)
+    """Command dedupe and the verdicts awaited from the mission (larry.mavlink.reliable)."""
+    last_answered: int = field(default=0, init=False)
+    """The last command ID answered, for LARRY_STATUS."""
+    connected: bool | None = field(default=None, init=False)
+    """The link state last written. None: not heard yet."""
 
     @override
     def triggers(self) -> Triggers:
@@ -124,15 +120,15 @@ class OperatorBridge(AbstractNode[BridgeState, Inputs, Outputs]):
         )
 
     @override
-    def step(self, state: BridgeState, inputs: Inputs, act: Activation, /) -> tuple[BridgeState, Outputs]:
+    def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         t = act.t
-        replies, connected, last_answered, request_seq = state.replies, state.connected, state.last_answered, state.request_seq
+        connected = self.connected
         send: list[MavMessage] = []
         # Verdicts: the mission's replies to requests this bridge sent earlier in this instant (an earlier wave).
         for v in inputs.verdicts:
-            replies, reply = replies.answer(v.response.command_id, RESULTS[CommandResult(v.response.result)])
+            self.replies, reply = self.replies.answer(v.response.command_id, RESULTS[CommandResult(v.response.result)])
             send += [reply] if reply is not None else []
-            last_answered = v.response.command_id
+            self.last_answered = v.response.command_id
 
         requests: list[Outgoing[OperatorCommand]] = []
         for m in unpack(inputs.uplink):
@@ -143,10 +139,10 @@ class OperatorBridge(AbstractNode[BridgeState, Inputs, Outputs]):
                 if cmd is None:
                     send.append(ack(m, dialect.MAV_RESULT_UNSUPPORTED))
                     continue
-                replies, deliver, reply = replies.receive(m)
+                self.replies, deliver, reply = self.replies.receive(m)
                 if deliver:
-                    request_seq += 1
-                    requests.append(Outgoing(request_seq, cmd))
+                    self.request_seq += 1
+                    requests.append(Outgoing(self.request_seq, cmd))
                 send += [reply] if reply is not None else []
         if act.missed("uplink") and connected:
             connected = False
@@ -156,12 +152,12 @@ class OperatorBridge(AbstractNode[BridgeState, Inputs, Outputs]):
         if act.ticked("telemetry"):
             if (v := inputs.vehicle_state.value) is not None:
                 send.append(state_to_mavlink(v))
-            send.append(self.status(inputs.mission.value, inputs.obstacle.value, last_answered, t))
+            send.append(self.status(inputs.mission.value, inputs.obstacle.value, self.last_answered, t))
 
-        seq, frames = pack(send, MISSION_UNIT, state.seq, t)
-        link = LinkStatus(Header(t), connected) if connected is not None and connected != state.connected else None
-        new_state = BridgeState(seq, request_seq, replies, last_answered, connected)
-        return new_state, Outputs(frames, tuple(requests), link)
+        self.seq, frames = pack(send, MISSION_UNIT, self.seq, t)
+        link = LinkStatus(Header(t), connected) if connected is not None and connected != self.connected else None
+        self.connected = connected
+        return Outputs(frames, tuple(requests), link)
 
     def status(self, mission: Mission | None, obstacle: Obstacle | None, last_answered: int, t: int) -> MavMessage:
         """The LARRY_STATUS telemetry message at t. No mission yet: phase UNKNOWN. No obstacle picture: NaN."""

@@ -19,7 +19,7 @@ sample times in sim.
 """
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Final, final, override
 
 from larry.core.clock import NS_PER_S, Time, seconds
@@ -75,8 +75,8 @@ class World:
 
 @register("fake.sim_world")
 @final
-@dataclass(frozen=True, slots=True)
-class SimWorld(AbstractNode[World, Inputs, Outputs]):
+@dataclass(slots=True)
+class SimWorld(AbstractNode[Inputs, Outputs]):
     """The vehicle, the world and the sensor pipelines (sim only); see the module docstring.
 
     Triggers: four Every periods (physics, ultrasonic, lidar, battery).
@@ -102,14 +102,15 @@ class SimWorld(AbstractNode[World, Inputs, Outputs]):
     """Charge lost per metre driven (fraction/m)."""
     seed: int = 0
     name: str = "sim_world"
+    world: World = field(init=False)
+    """State: the world now. Its start depends on the params, so `__post_init__` sets it."""
+
+    def __post_init__(self) -> None:
+        self.world = World(position=(self.start_x_m, 0.0), charge=self.battery_initial)
 
     def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.core.abstract)
         if self.start_x_m >= self.wall_x_m:
             raise ValueError(f"{self.name}: start_x_m ({self.start_x_m}) must be before the wall ({self.wall_x_m})")
-
-    @override
-    def init(self) -> World:
-        return World(position=(self.start_x_m, 0.0), charge=self.battery_initial)
 
     @override
     def triggers(self) -> Triggers:
@@ -122,9 +123,9 @@ class SimWorld(AbstractNode[World, Inputs, Outputs]):
         )
 
     @override
-    def step(self, state: World, inputs: Inputs, act: Activation, /) -> tuple[World, Outputs]:
+    def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         t = act.t
-        world = self.integrate(state, t)
+        world = self.integrate(self.world, t)
         wall = self.wall_x_m - world.position[0]
         header = Header(t)
         ultrasonic = max(0.0, wall + rng(self.seed, ULTRASONIC_NOISE, t).gauss(0.0, self.noise_m))
@@ -137,7 +138,8 @@ class SimWorld(AbstractNode[World, Inputs, Outputs]):
         )
         if inputs.actuation:  # applies from t on
             world = replace(world, acceleration=vec(inputs.actuation[-1].acceleration))
-        return world, out
+        self.world = world
+        return out
 
     def integrate(self, world: World, t: Time) -> World:
         """Advance from world.t to t (semi-implicit Euler, one step)."""

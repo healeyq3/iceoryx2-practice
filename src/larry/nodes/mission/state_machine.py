@@ -20,15 +20,15 @@ The mission unit has guidance authority in DRIVE_TO_TASK and RETURN_TO_BASE only
 
 How to trace one step (`MissionStateMachine.step`):
 - `Seen.of`: what the step knows about the vehicle (position, speed).
-- latch the alarms into `MissionState.battery_low` and `MissionState.braked`.
-- `judge`: each command, in order of arrival; each can change the state.
-- `MissionStateMachine.advance`: at most one event transition.
-- `MissionStateMachine.report` and `MANEUVER`: what to publish; written only
-  if it differs from what the previous step published.
+- latch the alarms into `battery_low` and `braked`.
+- `judge`: each command, in order of arrival; each can change the phase or the task.
+- `advance`: at most one event transition.
+- `report` and `MANEUVER`: what to publish; written only if it differs from
+  what the previous step published (`reported`, `requested`).
 """
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field
 from typing import Annotated, Final, final, override
 
 from larry.nodes.guidance.geometry import Vec, distance, norm, vec
@@ -131,26 +131,6 @@ class Report:
 
 @final
 @dataclass(frozen=True, slots=True)
-class MissionState:
-    """The state the mission carries from one step to the next."""
-
-    phase: Phase = Phase.IDLE_AT_BASE
-    task: Vec | None = None
-    """The task location in the local frame (m). None: no task (never given, aborted, or done)."""
-    leg_start: Vec | None = None
-    """Where the drive to the task began (m, local frame), for progress. None: unknown."""
-    battery_low: bool = False
-    """Latched: the battery does not recharge outside the base."""
-    braked: bool = False
-    """Latched: clearing needs the operator (not modelled yet: roadmap step 16)."""
-    reported: Report | None = None
-    """The last Report written as `Mission`. None: nothing written yet."""
-    requested: Maneuver | None = None
-    """The last maneuver written as `ManeuverRequest`. None: nothing written yet."""
-
-
-@final
-@dataclass(frozen=True, slots=True)
 class Seen:
     """What this step knows about the vehicle: the two numbers the decisions use.
 
@@ -179,44 +159,10 @@ class Seen:
         return Seen(vec(vehicle.position), norm(vec(vehicle.velocity)))
 
 
-def judge(m: MissionState, cmd: OperatorCommand, seen: Seen) -> tuple[MissionState, CommandResult]:
-    """Judge one operator command in the current phase, and apply it if it is valid.
-
-    Returns the new state and the verdict. ACCEPTED: applied. DENIED: not valid
-    in this phase; the state is unchanged. TEMPORARILY_REJECTED: LEAVE_BASE
-    before START_UP; the operator retries (docs/mission.md §3).
-    `seen` gives the start of a new leg when TASK re-targets a drive.
-    """
-    phase, kind = m.phase, OperatorCommandKind(cmd.kind)
-    new: MissionState | None = None
-    match kind:
-        case OperatorCommandKind.START_UP if phase is Phase.IDLE_AT_BASE and not m.battery_low:
-            new = replace(m, phase=Phase.READY)
-        case OperatorCommandKind.LEAVE_BASE if phase is Phase.IDLE_AT_BASE and not m.battery_low:
-            return m, CommandResult.TEMPORARILY_REJECTED  # START_UP may still be on its way
-        case OperatorCommandKind.LEAVE_BASE if phase is Phase.READY and not m.battery_low:
-            new = replace(m, phase=Phase.LEAVE_BASE)
-        case OperatorCommandKind.TASK if phase in (Phase.IDLE_AT_BASE, Phase.READY, Phase.LEAVE_BASE):
-            new = replace(m, task=vec(cmd.target))
-        case OperatorCommandKind.TASK if phase is Phase.DRIVE_TO_TASK:
-            new = replace(m, task=vec(cmd.target), leg_start=seen.position)
-        case OperatorCommandKind.ABORT if phase in (Phase.IDLE_AT_BASE, Phase.READY):
-            new = replace(m, phase=Phase.IDLE_AT_BASE, task=None)
-        case OperatorCommandKind.ABORT if phase in OUT_OF_BASE:
-            new = replace(m, phase=Phase.RETURN_TO_BASE, task=None)
-        case OperatorCommandKind.RETURN_TO_BASE if phase in OUT_OF_BASE:
-            new = replace(m, phase=Phase.RETURN_TO_BASE)
-        case OperatorCommandKind.UNLOAD_DONE if phase is Phase.PARK_AND_UNLOAD:
-            new = replace(m, phase=Phase.RETURN_TO_BASE, task=None)
-        case _:  # incl. CLEAR_FAULT: clearing a stop is not modelled yet (roadmap step 16)
-            pass
-    return (m, CommandResult.DENIED) if new is None else (new, CommandResult.ACCEPTED)
-
-
 @register("mission.state_machine")
 @final
-@dataclass(frozen=True, slots=True)
-class MissionStateMachine(AbstractNode[MissionState, Inputs, Outputs]):
+@dataclass(slots=True)
+class MissionStateMachine(AbstractNode[Inputs, Outputs]):
     """The mission node (R-F-06, R-F-08): the phase, the guidance authority, and command verdicts.
 
     Triggers: OnWrite on every input; see the module docstring for the order of one step.
@@ -232,111 +178,148 @@ class MissionStateMachine(AbstractNode[MissionState, Inputs, Outputs]):
     arrive_speed_mps: float = 0.2
     name: str = "mission"
 
+    # --- state ---
+    phase: Phase = field(default=Phase.IDLE_AT_BASE, init=False)
+    task: Vec | None = field(default=None, init=False)
+    """The task location in the local frame (m). None: no task (never given, aborted, or done)."""
+    leg_start: Vec | None = field(default=None, init=False)
+    """Where the drive to the task began (m, local frame), for progress. None: unknown."""
+    battery_low: bool = field(default=False, init=False)
+    """Latched: the battery does not recharge outside the base."""
+    braked: bool = field(default=False, init=False)
+    """Latched: clearing needs the operator (not modelled yet: roadmap step 16)."""
+    reported: Report | None = field(default=None, init=False)
+    """The last Report written as `Mission`. None: nothing written yet."""
+    requested: Maneuver | None = field(default=None, init=False)
+    """The last maneuver written as `ManeuverRequest`. None: nothing written yet."""
+
     @property
     def base(self) -> Vec:
         """The base location (m, local frame)."""
         return (self.base_x_m, self.base_y_m)
 
     @override
-    def init(self) -> MissionState:
-        return MissionState()
-
-    @override
     def triggers(self) -> Triggers:
         return tuple(OnWrite(p) for p in ("commands", "vehicle_state", "cu_status", "cu_link", "operator_link", "alarms"))
 
     @override
-    def step(self, state: MissionState, inputs: Inputs, act: Activation, /) -> tuple[MissionState, Outputs]:
+    def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         seen = Seen.of(inputs.vehicle_state.value)
         # Latch the alarms first, so that `judge` already denies START_UP and
         # LEAVE_BASE in the step that receives BATTERY_LOW.
-        m = replace(
-            state,
-            battery_low=state.battery_low or Alarm.BATTERY_LOW in inputs.alarms,
-            braked=state.braked or Alarm.OBSTACLE_TOO_CLOSE in inputs.alarms,
-        )
+        self.battery_low = self.battery_low or Alarm.BATTERY_LOW in inputs.alarms
+        self.braked = self.braked or Alarm.OBSTACLE_TOO_CLOSE in inputs.alarms
         # Commands first, in order of arrival: each verdict sees the effect of the previous ones.
-        verdicts: list[Reply[CommandVerdict]] = []
-        for r in inputs.commands:
-            m, result = judge(m, r.request, seen)
-            verdicts.append(Reply(r.id, CommandVerdict(Header(act.t), r.request.command_id, result)))
+        verdicts = tuple(
+            Reply(r.id, CommandVerdict(Header(act.t), r.request.command_id, self.judge(r.request, seen))) for r in inputs.commands
+        )
         # Then at most one event transition.
-        m = self.advance(m, seen, inputs.cu_status.value)
+        self.advance(seen, inputs.cu_status.value)
 
         # Publish only what changed since the previous step.
-        report = self.report(m, seen, inputs)
-        maneuver = MANEUVER[m.phase]
+        report = self.report(seen, inputs)
+        maneuver = MANEUVER[self.phase]
         out = Outputs(
-            mission=report.message(Header(act.t)) if report != state.reported else None,
-            maneuver=ManeuverRequest(Header(act.t), maneuver) if maneuver is not state.requested else None,
-            verdicts=tuple(verdicts),
+            mission=report.message(Header(act.t)) if report != self.reported else None,
+            maneuver=ManeuverRequest(Header(act.t), maneuver) if maneuver is not self.requested else None,
+            verdicts=verdicts,
         )
-        return replace(m, reported=report, requested=maneuver), out
+        self.reported, self.requested = report, maneuver
+        return out
 
-    def advance(self, m: MissionState, seen: Seen, cu: ControlUnitStatus | None) -> MissionState:
+    def judge(self, cmd: OperatorCommand, seen: Seen) -> CommandResult:
+        """Judge one operator command in the current phase, and apply it if it is valid.
+
+        ACCEPTED: applied. DENIED: not valid in this phase; nothing changes.
+        TEMPORARILY_REJECTED: LEAVE_BASE before START_UP; the operator retries
+        (docs/mission.md §3). `seen` gives the start of a new leg when TASK re-targets a drive.
+        """
+        allowed = not self.battery_low
+        match OperatorCommandKind(cmd.kind), self.phase:
+            case OperatorCommandKind.START_UP, Phase.IDLE_AT_BASE if allowed:
+                self.phase = Phase.READY
+            case OperatorCommandKind.LEAVE_BASE, Phase.IDLE_AT_BASE if allowed:
+                return CommandResult.TEMPORARILY_REJECTED  # START_UP may still be on its way
+            case OperatorCommandKind.LEAVE_BASE, Phase.READY if allowed:
+                self.phase = Phase.LEAVE_BASE
+            case OperatorCommandKind.TASK, Phase.IDLE_AT_BASE | Phase.READY | Phase.LEAVE_BASE:
+                self.task = vec(cmd.target)
+            case OperatorCommandKind.TASK, Phase.DRIVE_TO_TASK:
+                self.task, self.leg_start = vec(cmd.target), seen.position
+            case OperatorCommandKind.ABORT, Phase.IDLE_AT_BASE | Phase.READY:
+                self.phase, self.task = Phase.IDLE_AT_BASE, None
+            case OperatorCommandKind.ABORT, phase if phase in OUT_OF_BASE:
+                self.phase, self.task = Phase.RETURN_TO_BASE, None
+            case OperatorCommandKind.RETURN_TO_BASE, phase if phase in OUT_OF_BASE:
+                self.phase = Phase.RETURN_TO_BASE
+            case OperatorCommandKind.UNLOAD_DONE, Phase.PARK_AND_UNLOAD:
+                self.phase, self.task = Phase.RETURN_TO_BASE, None
+            case _:  # incl. CLEAR_FAULT: clearing a stop is not modelled yet (roadmap step 16)
+                return CommandResult.DENIED
+        return CommandResult.ACCEPTED
+
+    def advance(self, seen: Seen, cu: ControlUnitStatus | None) -> None:
         """Transitions on events, not commands. At most one per step.
 
         The checks run in priority order (docs/mission.md §2, "Events"); the
         first that applies wins. `cu` is the latest CU status (None: none yet).
         """
-        if m.braked and m.phase is not Phase.CONTROLLED_STOP:
-            return replace(m, phase=Phase.CONTROLLED_STOP)
-        if m.battery_low and m.phase in OUT_OF_BASE:
-            return replace(m, phase=Phase.RETURN_TO_BASE)
-        if m.phase is Phase.LEAVE_BASE and cu is not None and cu.maneuver == Maneuver.LEAVE_BASE and cu.done:
-            return replace(m, phase=Phase.DRIVE_TO_TASK, leg_start=seen.position)
-        if m.phase is Phase.DRIVE_TO_TASK and m.task is not None and self.arrived(seen, m.task):
-            return replace(m, phase=Phase.PARK_AND_UNLOAD)
-        if m.phase is Phase.RETURN_TO_BASE and self.arrived(seen, self.base):
-            return replace(m, phase=Phase.IDLE_AT_BASE, task=None)
-        return m
+        if self.braked and self.phase is not Phase.CONTROLLED_STOP:
+            self.phase = Phase.CONTROLLED_STOP
+        elif self.battery_low and self.phase in OUT_OF_BASE:
+            self.phase = Phase.RETURN_TO_BASE
+        elif self.phase is Phase.LEAVE_BASE and cu is not None and cu.maneuver == Maneuver.LEAVE_BASE and cu.done:
+            self.phase, self.leg_start = Phase.DRIVE_TO_TASK, seen.position
+        elif self.phase is Phase.DRIVE_TO_TASK and self.task is not None and self.arrived(seen, self.task):
+            self.phase = Phase.PARK_AND_UNLOAD
+        elif self.phase is Phase.RETURN_TO_BASE and self.arrived(seen, self.base):
+            self.phase, self.task = Phase.IDLE_AT_BASE, None
 
     def arrived(self, seen: Seen, goal: Vec) -> bool:
         """Within `arrive_radius_m` of `goal` and slower than `arrive_speed_mps`. False with no position."""
         near = seen.position is not None and distance(seen.position, goal) < self.arrive_radius_m
         return near and seen.speed < self.arrive_speed_mps
 
-    def goal(self, m: MissionState) -> Vec | None:
+    def goal(self) -> Vec | None:
         """The target of the current leg: the task in DRIVE_TO_TASK, the base in RETURN_TO_BASE, else None."""
-        if m.phase is Phase.DRIVE_TO_TASK:
-            return m.task
-        if m.phase is Phase.RETURN_TO_BASE:
+        if self.phase is Phase.DRIVE_TO_TASK:
+            return self.task
+        if self.phase is Phase.RETURN_TO_BASE:
             return self.base
         return None
 
-    def report(self, m: MissionState, seen: Seen, inputs: Inputs) -> Report:
+    def report(self, seen: Seen, inputs: Inputs) -> Report:
         """What `Mission` should say after this step: phase, goal, health bits and progress.
 
         Progress never goes backwards within a leg (same phase and goal as the
         last report), because the position estimate is noisy.
         """
-        goal = self.goal(m)
+        goal = self.goal()
         flags = [
-            (HealthFlag.OBSTACLE_TOO_CLOSE | HealthFlag.BRAKE_ENGAGED, m.braked),
-            (HealthFlag.BATTERY_LOW, m.battery_low),
+            (HealthFlag.OBSTACLE_TOO_CLOSE | HealthFlag.BRAKE_ENGAGED, self.braked),
+            (HealthFlag.BATTERY_LOW, self.battery_low),
             (HealthFlag.CONTROL_UNIT_LINK_LOST, _lost(inputs.cu_link)),
             (HealthFlag.OPERATOR_LINK_LOST, _lost(inputs.operator_link)),
         ]
         health = sum(int(flag) for flag, on in flags if on)
-        progress = self.progress(m, seen)
-        same_leg = m.reported is not None and m.reported.phase is m.phase and m.reported.goal == goal
-        before = m.reported.progress if m.reported is not None and same_leg else None
-        if progress is not None and before is not None:
-            progress = max(progress, before)  # never backwards within a leg (the estimate is noisy)
-        return Report(m.phase, goal, health, progress)
+        progress = self.progress(seen)
+        last = self.reported
+        if progress is not None and last is not None and last.phase is self.phase and last.goal == goal and last.progress is not None:
+            progress = max(progress, last.progress)  # never backwards within a leg (the estimate is noisy)
+        return Report(self.phase, goal, health, progress)
 
-    def progress(self, m: MissionState, seen: Seen) -> float | None:
+    def progress(self, seen: Seen) -> float | None:
         """Task progress in [0, 1], in steps of 1 % (so Mission changes at most 100 times per leg).
 
         None outside DRIVE_TO_TASK, or when the task, the leg start or the position is unknown.
         1.0 when the leg has zero length.
         """
-        if m.phase is not Phase.DRIVE_TO_TASK or m.task is None or m.leg_start is None or seen.position is None:
+        if self.phase is not Phase.DRIVE_TO_TASK or self.task is None or self.leg_start is None or seen.position is None:
             return None
-        total = distance(m.leg_start, m.task)
+        total = distance(self.leg_start, self.task)
         if total == 0.0:
             return 1.0
-        return round(min(1.0, max(0.0, 1.0 - distance(seen.position, m.task) / total)), 2)
+        return round(min(1.0, max(0.0, 1.0 - distance(seen.position, self.task) / total)), 2)
 
 
 def _lost(link: Latest[LinkStatus]) -> bool:

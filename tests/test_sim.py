@@ -4,9 +4,9 @@ import math
 from typing import Any
 
 import pytest
-from toys import MS, Brake, Client, Echo, Phases, Raiser, Sensor, Server, Waker, Watch, AlarmLog
+from toys import MS, AlarmLog, Brake, Client, Echo, Phases, Raiser, Sensor, Server, Waker, Watch, instance
 
-from larry.system.graph import EventService, Graph, Instance, RequestService, StateService, StreamService
+from larry.system.graph import EventService, Graph, RequestService, StateService, StreamService
 from larry.runtime.runner import ContractError, StepRecord
 from larry.messages import Alarm, BrakeCommand, CommandResult, CommandVerdict, Distance, Mission, OperatorCommand
 from larry.core.ports import Latest
@@ -25,8 +25,8 @@ def run(graph: Graph, until_ns: int) -> tuple[list[StepRecord], list[Wave]]:
 def brake_graph(start_m: float = 10.0, order: int = 1) -> Graph:
     services = {"distance": StreamService(Distance), "brake": StreamService(BrakeCommand), "alarms": EventService(Alarm)}
     instances = [
-        Instance(Sensor(start_m=start_m), {"distance": "distance"}),
-        Instance(Brake(), {"distance": "distance", "brake": "brake", "alarms": "alarms"}),
+        instance(Sensor, {"distance": "distance"}, start_m=start_m),
+        instance(Brake, {"distance": "distance", "brake": "brake", "alarms": "alarms"}),
     ]
     return Graph(services, tuple(instances[::order]))
 
@@ -54,10 +54,17 @@ def test_runs_are_deterministic() -> None:
     assert [(r.node, r.act, repr(r.inputs), repr(r.outputs)) for r in a] == [(r.node, r.act, repr(r.inputs), repr(r.outputs)) for r in b]
 
 
+def test_two_runs_of_one_graph_share_no_node_state() -> None:
+    g = brake_graph()
+    a, _ = run(g, 2000 * MS)
+    b, _ = run(g, 2000 * MS)  # the brake latched in run a; run b must start unlatched
+    assert [(r.node, r.act, repr(r.outputs)) for r in a] == [(r.node, r.act, repr(r.outputs)) for r in b]
+
+
 def test_deadline_fires_when_the_writer_is_silent() -> None:
     services = {"distance": StreamService(Distance), "brake": StreamService(BrakeCommand), "alarms": EventService(Alarm)}
-    sensor = Instance(Sensor(period_ns=1000 * MS), {"distance": "distance"})  # slower than the 250 ms deadline
-    brake = Instance(Brake(), {"distance": "distance", "brake": "brake", "alarms": "alarms"})
+    sensor = instance(Sensor, {"distance": "distance"}, period_ns=1000 * MS)  # slower than the 250 ms deadline
+    brake = instance(Brake, {"distance": "distance", "brake": "brake", "alarms": "alarms"})
     steps, _ = run(Graph(services, (sensor, brake)), 600 * MS)
     missed = [r for r in steps if r.node == "brake" and r.act.missed("distance")]
     assert [r.act.t for r in missed] == [250 * MS]  # 0 (write) + 250 ms
@@ -66,7 +73,7 @@ def test_deadline_fires_when_the_writer_is_silent() -> None:
 
 def test_state_reader_sees_the_latest_value_and_whether_it_changed() -> None:
     services = {"mission": StateService(Mission)}
-    g = Graph(services, (Instance(Phases(write_every=2), {"mission": "mission"}), Instance(Watch(), {"mission": "mission"})))
+    g = Graph(services, (instance(Phases, {"mission": "mission"}, write_every=2), instance(Watch, {"mission": "mission"})))
     steps, _ = run(g, 500 * MS)
     seen: list[Latest[Mission]] = [r.inputs.mission for r in steps if r.node == "watch"]
     # phases writes at ticks 2 and 4 (t = 100, 300 ms); watch reads at 0..500 in the same wave (Jacobi: before the write).
@@ -77,7 +84,7 @@ def test_state_reader_sees_the_latest_value_and_whether_it_changed() -> None:
 
 def test_state_on_write_reader_steps_only_on_writes() -> None:
     services = {"mission": StateService(Mission)}
-    g = Graph(services, (Instance(Phases(write_every=2), {"mission": "mission"}), Instance(Watch(on_write=True), {"mission": "mission"})))
+    g = Graph(services, (instance(Phases, {"mission": "mission"}, write_every=2), instance(Watch, {"mission": "mission"}, on_write=True)))
     steps, _ = run(g, 500 * MS)
     acts = [r.act for r in steps if r.node == "watch"]
     assert [(a.t, a.causes) for a in acts] == [(0, frozenset({START})), (100 * MS, frozenset({Wrote("mission")})), (300 * MS, frozenset({Wrote("mission")})), (500 * MS, frozenset({Wrote("mission")}))]
@@ -86,10 +93,10 @@ def test_state_on_write_reader_steps_only_on_writes() -> None:
 def test_event_ids_from_many_writers_collapse() -> None:
     services = {"alarms": EventService(Alarm)}
     g = Graph(services, (
-        Instance(Raiser(name="a", alarm=2), {"alarms": "alarms"}),
-        Instance(Raiser(name="b", alarm=2), {"alarms": "alarms"}),
-        Instance(Raiser(name="c", alarm=1), {"alarms": "alarms"}),
-        Instance(AlarmLog(), {"alarms": "alarms"}),
+        instance(Raiser, {"alarms": "alarms"}, name="a", alarm=2),
+        instance(Raiser, {"alarms": "alarms"}, name="b", alarm=2),
+        instance(Raiser, {"alarms": "alarms"}, name="c", alarm=1),
+        instance(AlarmLog, {"alarms": "alarms"}),
     ))
     steps, _ = run(g, 0)
     log = [r.inputs.alarms for r in steps if r.node == "alarm_log" and r.act.wrote("alarms")]
@@ -99,9 +106,9 @@ def test_event_ids_from_many_writers_collapse() -> None:
 def request_graph(forget: bool = False) -> Graph:
     services = {"commands": RequestService(OperatorCommand, CommandVerdict)}
     return Graph(services, (
-        Instance(Client(), {"commands": "commands", "verdicts": "commands"}),
-        Instance(Client(name="other", period_ns=300 * MS), {"commands": "commands", "verdicts": "commands"}),
-        Instance(Server(forget=forget), {"commands": "commands", "verdicts": "commands"}),
+        instance(Client, {"commands": "commands", "verdicts": "commands"}),
+        instance(Client, {"commands": "commands", "verdicts": "commands"}, name="other", period_ns=300 * MS),
+        instance(Server, {"commands": "commands", "verdicts": "commands"}, forget=forget),
     ))
 
 
@@ -122,13 +129,13 @@ def test_a_server_must_answer_in_the_same_step() -> None:
 
 
 def test_wake_at() -> None:
-    steps, _ = run(Graph({}, (Instance(Waker(), {}),)), 100 * MS)
+    steps, _ = run(Graph({}, (instance(Waker, {}),)), 100 * MS)
     assert [r.act.t for r in steps] == [0, 10 * MS, 30 * MS, 60 * MS, 100 * MS]
 
 
 def test_a_zero_delay_loop_is_reported() -> None:
     services = {"ab": StreamService(Distance), "ba": StreamService(Distance)}
-    g = Graph(services, (Instance(Echo(name="a"), {"inp": "ba", "out": "ab"}), Instance(Echo(name="b"), {"inp": "ab", "out": "ba"})))
+    g = Graph(services, (instance(Echo, {"inp": "ba", "out": "ab"}, name="a"), instance(Echo, {"inp": "ab", "out": "ba"}, name="b")))
     with pytest.raises(ZeroDelayLoop, match="t=0"):
         run(g, 0)
 

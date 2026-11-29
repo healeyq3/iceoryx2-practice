@@ -100,13 +100,14 @@ def each_step(hooks: list[OnStep]) -> OnStep:
 class NodeRunner:
     """Runs one node instance on one transport: the only code between a node and the messaging.
 
-    The node is pure: it gets an Inputs value and returns an Outputs value. The runner does the rest:
+    The node gets an Inputs value and returns an Outputs value; it keeps its own state.
+    The runner does the rest:
 
-    - At construction it opens one transport endpoint per port of the instance
-      (readers for inputs, writers for outputs; a server for RequestIn, a client for RequestOut).
-    - `start` calls `node.init()` and keeps the state.
+    - At construction it makes the node (`instance.make()`) and opens one transport
+      endpoint per port (readers for inputs, writers for outputs; a server for
+      RequestIn, a client for RequestOut).
     - `step(act)` reads every input port, builds the Inputs dataclass, calls
-      `node.step(state, inputs, act)`, keeps the new state and holds the outputs.
+      `node.step(inputs, act)`, and holds the outputs.
     - `commit()` writes the held outputs, stamped `act.t`, and returns a `Commit`.
 
     Who calls it: the real-time loop (`run_realtime`) calls step then commit at once.
@@ -119,18 +120,18 @@ class NodeRunner:
     a client's request seq numbers increase; WakeAt is after the step time.
     """
 
-    __slots__ = ("instance", "_read", "_write", "_wake_field", "_state", "_held", "_on_step", "_open", "_replied", "_last_seq")
+    __slots__ = ("instance", "_node", "_read", "_write", "_wake_field", "_held", "_on_step", "_open", "_replied", "_last_seq")
 
     def __init__(self, instance: Instance, transport: AbstractTransport, on_step: OnStep | None = None) -> None:
         self.instance = instance
+        self._node = instance.make()  # this runner's own node: it keeps its state between steps
         # input port -> a function that reads the port now and returns the value of that
         # Inputs field (a tuple of messages, a Latest, a frozenset of event ids, ...).
         self._read: dict[str, Callable[[], object]] = {}
         # output port -> a function that writes that Outputs field, stamped t, and
         # returns whether anything was written (None and empty tuples write nothing).
         self._write: dict[str, Callable[[Time, Any], bool]] = {}
-        self._wake_field = wake_at_field(instance.node.outputs)  # the WakeAt field name, if any
-        self._state: object = None  # the node's state; set by start(), replaced by every step()
+        self._wake_field = wake_at_field(instance.node_type.outputs)  # the WakeAt field name, if any
         self._held: tuple[Activation, Any] | None = None  # (act, outputs) between step and commit
         self._on_step = on_step
         self._open: dict[str, frozenset[Any]] = {}  # server port -> request ids taken this step
@@ -178,10 +179,6 @@ class NodeRunner:
         """The instance name (from the graph)."""
         return self.instance.name
 
-    def start(self) -> None:
-        """Make the node's initial state (`node.init()`). Call once, before the first step."""
-        self._state = self.instance.node.init()
-
     def step(self, act: Activation) -> None:
         """Read every input, step the node, and hold its outputs until `commit`.
 
@@ -190,9 +187,8 @@ class NodeRunner:
         """
         if self._held is not None:
             raise RuntimeError(f"{self.name}: step before the previous step was committed")
-        node = self.instance.node
-        inputs = node.inputs(**{port: read() for port, read in self._read.items()})
-        self._state, outputs = node.step(self._state, inputs, act)
+        inputs = self.instance.node_type.inputs(**{port: read() for port, read in self._read.items()})
+        outputs = self._node.step(inputs, act)
         self._held = (act, outputs)
         if self._on_step is not None:
             self._on_step(StepRecord(self.name, act, inputs, outputs))
