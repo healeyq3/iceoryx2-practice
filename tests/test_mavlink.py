@@ -288,7 +288,7 @@ def mav_trace(
 ) -> list[TickRecord]:
     cfg = load(BASE, *overlays, override=override)
     graph = cfg.graph if replace is None else cfg.graph.replace(replace.name, replace)
-    make = with_links(cfg, transports(kind), udp=False)
+    make = with_links(cfg, transports(kind), None)
     trace: list[TickRecord] = []
     run_lockstep([(i, make(i.name)) for i in graph.instances], ManualClock(), PERIOD, ticks, on_tick=trace.append)
     return trace

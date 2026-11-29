@@ -7,15 +7,20 @@ saw and produced; to-toss.md "log tick inputs").
 - `run_node`: one node, free-running on its own clock. One per process.
 - `run_lockstep`: several nodes in one process, in lockstep (docs/lockstep.md):
   every node reads y^{k-1}, then every node steps, then every node writes.
-  Cross-process lockstep is step 6.
+- `run_ticks`: the same loop, with the ticks from a tick source
+  (`AbstractTicks`). `run_lockstep` counts them itself (`LocalTicks`); a process
+  in a lockstep run across processes gets them from an external runner
+  (larry.cosim.GrantedTicks).
 """
 
+import abc
 import itertools
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, fields
 from enum import IntEnum
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, final, override, runtime_checkable
 
+from larry.abstract import Module
 from larry.clock import AbstractClock, Duration, Periodic, Shutdown, Time
 from larry.ports import AbstractTransport, EventIn, EventOut, StreamIn, StreamOut
 
@@ -130,6 +135,77 @@ def run_node(
     return schedule
 
 
+type Tick = tuple[int, Time]
+"""(k, t_k): a tick index and its time."""
+
+
+class AbstractTicks(Module, abc.ABC):
+    """A tick source: whoever owns time in a lockstep run (docs/lockstep.md §6)."""
+
+    __slots__ = ()
+
+    @abc.abstractmethod
+    def start(self) -> None:
+        """Return when tick 0 may start. Call after this process has created all its ports."""
+
+    @abc.abstractmethod
+    def __iter__(self) -> Iterator[Tick]:
+        """The ticks, in order. Asking for the next tick reports the previous one complete."""
+
+
+@final
+class LocalTicks(AbstractTicks):
+    """Ticks t_k = t0 + k h for k < `ticks` (None: forever), until `shutdown`."""
+
+    __slots__ = ("_t0", "_period", "_ticks", "_shutdown")
+
+    def __init__(self, t0: Time, period: Duration, ticks: int | None, shutdown: Shutdown | None = None) -> None:
+        self._t0 = t0
+        self._period = period
+        self._ticks = ticks
+        self._shutdown = shutdown
+
+    @override
+    def start(self) -> None:
+        pass
+
+    @override
+    def __iter__(self) -> Iterator[Tick]:
+        for k in itertools.count() if self._ticks is None else range(self._ticks):
+            if self._shutdown is not None and self._shutdown.requested:
+                return
+            yield k, self._t0 + k * self._period
+
+
+def run_ticks(
+    instances: Iterable[tuple["Instance", AbstractTransport]],
+    clock: AbstractClock,
+    ticks: AbstractTicks,
+    *,
+    on_tick: OnTick | None = None,
+) -> None:
+    """Lockstep (Jacobi form): all reads, then all steps, then all writes, once per tick of `ticks`.
+
+    Reading everything before anyone writes is what makes each node see exactly
+    the previous tick's outputs, independent of node order. Across processes,
+    the transports' end-of-tick markers give the same guarantee (TickSync).
+    """
+    wired = [Wired(instance, transport) for instance, transport in instances]
+    ticks.start()  # every process has its ports: no writer can miss a reader
+    for w in wired:  # after all ports exist, so every writer knows its readers
+        w.ready()
+    states = [w.node.init() for w in wired]
+    for k, t in ticks:
+        clock.sleep_until(t)
+        inputs = [w.read() for w in wired]
+        results = [w.node.step(s, i, t) for w, s, i in zip(wired, states, inputs)]
+        states = [s for s, _ in results]
+        for w, (_, out), i in zip(wired, results, inputs):
+            w.write(out)
+            if on_tick is not None:
+                on_tick(TickRecord(k, t, w.node.name, i, out))
+
+
 def run_lockstep(
     instances: Iterable[tuple["Instance", AbstractTransport]],
     clock: AbstractClock,
@@ -139,29 +215,10 @@ def run_lockstep(
     on_tick: OnTick | None = None,
     shutdown: Shutdown | None = None,
 ) -> None:
-    """In-process lockstep (Jacobi form): all reads, then all steps, then all writes.
-
-    Reading everything before anyone writes is what makes each node see exactly
-    the previous tick's outputs, independent of node order.
+    """In-process lockstep: `run_ticks` with ticks t_k = now + k * period.
 
     With a real clock this paces a group of nodes in one process (larry.run
     group): lockstep among themselves, free-running towards everything else.
     `ticks=None` runs until `shutdown` is requested.
     """
-    wired = [Wired(instance, transport) for instance, transport in instances]
-    for w in wired:  # after all ports exist, so every writer knows its readers
-        w.ready()
-    states = [w.node.init() for w in wired]
-    t0 = clock.now()
-    for k in itertools.count() if ticks is None else range(ticks):
-        if shutdown is not None and shutdown.requested:
-            break
-        t = t0 + k * period
-        clock.sleep_until(t)
-        inputs = [w.read() for w in wired]
-        results = [w.node.step(s, i, t) for w, s, i in zip(wired, states, inputs)]
-        states = [s for s, _ in results]
-        for w, (_, out), i in zip(wired, results, inputs):
-            w.write(out)
-            if on_tick is not None:
-                on_tick(TickRecord(k, t, w.node.name, i, out))
+    run_ticks(instances, clock, LocalTicks(clock.now(), period, ticks, shutdown), on_tick=on_tick)

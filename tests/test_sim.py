@@ -19,11 +19,11 @@ from fakes.nodes.control_unit import Inputs as CuInputs
 from fakes.nodes.sim_world import SimWorld
 from larry.clock import NS_PER_S, ManualClock
 from larry.config import ConfigError, load
-from larry.messages import BrakeCommand, Header, HealthEvent, Maneuver, ManeuverRequest, Phase, State
+from larry.messages import BrakeCommand, DistanceEvent, Header, HealthEvent, Maneuver, ManeuverRequest, Phase, State
 from larry.nodes.emergency_brake import EmergencyBrake
 from larry.registry import register
 from larry.runtime import TickRecord, run_lockstep
-from larry.transports.iox import IoxTransport
+from larry.transports.iox import IoxLockstepTransport, IoxTransport
 from larry.transports.memory import Bus
 from larry.transports.zeromq import Network
 
@@ -39,6 +39,9 @@ def transports(kind: str) -> Any:
         return Bus().transport
     if kind == "zmq":
         return Network(lockstep=True).transport
+    if kind == "iceoryx2-lockstep":
+        namespace = f"sim_{next(_unique)}/"
+        return lambda name: IoxLockstepTransport(name, namespace, iox2.ServiceType.Local)
     return lambda name: IoxTransport(f"{name}_sim_{next(_unique)}", iox2.ServiceType.Local)
 
 
@@ -83,6 +86,16 @@ def test_obstacle_case_leaves_base_drives_brakes_and_stops_before_the_wall() -> 
     assert abs(final.velocity[0]) < 0.01  # stopped
     assert 1.0 < wall.wall_x_m - final.position[0] < 5.0  # short of the wall, after crossing the threshold
     assert brake.outputs.brake[0].distance_in_meters < 5.0
+
+
+def test_brake_latency_is_exactly_one_tick() -> None:
+    # E-04 (docs/enhancements.md): in lockstep, sample to brake command is one hop, so one period h.
+    trace = sim_trace()
+    alarm = next(r for r in trace if r.node == "ultrasonic_sensor" and DistanceEvent.OBSTACLE_TOO_CLOSE in r.outputs.alarms)
+    [brake] = [r for r in trace if r.node == "emergency_brake" and r.outputs.brake]
+    [sample] = alarm.outputs.distance
+    assert brake.k == alarm.k + 1
+    assert brake.outputs.brake[0].header.stamp_ns - sample.header.stamp_ns == PERIOD
 
 
 def test_leave_base_is_the_control_units_maneuver_then_authority_passes_to_the_mission_unit() -> None:
@@ -160,7 +173,7 @@ def test_a_whole_delivery() -> None:
 # --- determinism ------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind", ["iceoryx2", "zmq"])
+@pytest.mark.parametrize("kind", ["iceoryx2", "iceoryx2-lockstep", "zmq"])
 def test_sim_traces_are_identical_across_transports(kind: str) -> None:
     reference, other = sim_trace("memory"), sim_trace(kind)
     assert len(reference) == len(other) == 7 * 250
