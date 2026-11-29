@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Larry: data flow, control flow, and logical time (design note)</title>
+<style>
+  :root { --fg:#1d232a; --muted:#5b6672; --line:#d5dbe1; --bg:#fbfcfd; --code:#f2f4f7;
+          --stream:#2f6fb3; --state:#2e8b57; --req:#7a4fb5; --ext:#8a8f96; --warn:#b5651d; }
+  body { font: 15px/1.55 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--fg);
+         background: var(--bg); max-width: 1080px; margin: 2rem auto; padding: 0 1.25rem; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.25rem; margin-top: 2.4rem; border-bottom: 1px solid var(--line); padding-bottom: .25rem; }
+  h3 { font-size: 1.05rem; margin-top: 1.6rem; }
+  p.sub { color: var(--muted); margin-top: 0; }
+  code { background: var(--code); padding: 0 .25em; border-radius: 3px; font-size: .9em; }
+  pre { background: var(--code); padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; font-size: .82rem; line-height: 1.45; }
+  pre.out { background: #10151b; color: #cfe3d4; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .88rem; }
+  th, td { border: 1px solid var(--line); padding: .35rem .5rem; vertical-align: top; text-align: left; }
+  th { background: #eef1f4; }
+  td { overflow-wrap: anywhere; }
+  .k-stream { color: var(--stream); font-weight: 600; }
+  .k-state  { color: var(--state);  font-weight: 600; }
+  .k-req    { color: var(--req);    font-weight: 600; }
+  .trig { font-weight: 700; }
+  .note { border-left: 4px solid var(--warn); background: #fff7ef; padding: .5rem .9rem; margin: 1rem 0; }
+  .dec  { border-left: 4px solid var(--req); background: #f6f1fc; padding: .5rem .9rem; margin: 1rem 0; }
+  .fact td:first-child { width: 34%; }
+  nav ol { columns: 2; font-size: .92rem; }
+  .small { font-size: .85rem; color: var(--muted); }
+  svg text { font-family: -apple-system, Helvetica, Arial, sans-serif; }
+</style>
+</head>
+<body>
+
+<h1>Data flow, control flow, and logical time</h1>
+<p class="sub">Design note for the redesign on <code>main</code>. Status: proposal. 2026-11-28.<br>
+Inputs: <code>docs/lessons-learned.md</code> (the <code>step-4-outside-world</code> branch), the iceoryx2 0.10.1 source and examples, and the runnable demos in <code>examples/iox2/</code>.</p>
+
+<nav><ol>
+  <li><a href="#decision">Decision and scope</a></li>
+  <li><a href="#iox">iceoryx2 building blocks (verified)</a></li>
+  <li><a href="#patterns">Four patterns, iceoryx2 directly</a></li>
+  <li><a href="#larry">Larry: data and control flow per node</a></li>
+  <li><a href="#semantics">Abstract semantics: ports, triggers, logical time</a></li>
+  <li><a href="#runners">Runners: real time, sim, sim across processes</a></li>
+  <li><a href="#mapping">Mapping each port kind to iceoryx2</a></li>
+  <li><a href="#api">Node API sketch</a></li>
+  <li><a href="#decisions">Decisions for the owner</a></li>
+  <li><a href="#plan">Migration plan on <code>main</code></a></li>
+</ol></nav>
+
+<!-- ====================================================================== -->
+<h2 id="decision">1 Decision and scope</h2>
+
+<p><b>Problem.</b> On <code>main</code>, every node steps once per period and reads its inputs without blocking. Events are data only: they never wake a node. Each hop therefore costs up to one period (sensor&nbsp;&rarr;&nbsp;brake = 100&nbsp;ms in lockstep, E-04). Latency then decided the node decomposition on the branch (planner and trajectory merged; brake reads the raw sensor). Values that hold until they change (mission phase, vehicle state) became streams that are republished every tick. These are hacks (<code>lessons-learned.md</code> §1, §2).</p>
+
+<p><b>Decision (owner, 2026-11-28).</b> Separate <i>what a node exchanges</i> (data flow: ports) from <i>what makes it step</i> (control flow: triggers). Simulate in <b>logical time at the timestamp of each event</b> (discrete-event), not in fixed ticks. Reason: "run as much real software as possible in sim". A data-triggered brake must react at the same logical instant in sim as on the vehicle.</p>
+
+<p><b>Unchanged.</b> Nodes are pure step functions with explicit state. Clocks stay out of logic: the runner owns time. iceoryx2 types never reach a node. Explicit wiring, check&nbsp;&rarr;&nbsp;artifact&nbsp;&rarr;&nbsp;run. Determinism in sim and bit-for-bit replay.</p>
+
+<!-- ====================================================================== -->
+<h2 id="iox">2 iceoryx2 building blocks (verified)</h2>
+
+<p>Each fact below was checked in the iceoryx2 v0.10.1 source (<code>iceoryx2/src/waitset.rs</code>, <code>iceoryx2-bb/posix/src/deadline_queue.rs</code>, <code>iceoryx2-ffi/python/src/waitset.rs</code>) or by running a demo in <code>examples/iox2/</code>.</p>
+
+<table class="fact">
+<tr><th>Fact</th><th>Consequence for Larry</th><th>Checked by</th></tr>
+<tr><td>The book separates <b>data flow</b> (pub-sub, request-response, blackboard) from <b>control flow</b> (events). An event service with the <i>same name</i> as a data service carries its wakeups.</td><td>Our port kinds are data. Triggers are control. One event service per triggering data service.</td><td>book: event-driven-communication; examples <code>event_based_communication</code>, <code>health_monitoring</code></td></tr>
+<tr><td>A <b>WaitSet</b> is a reactor. Attachments: <i>notification</i> (a listener or any fd), <i>deadline</i> (a notification that must arrive within d; reset on each arrival), <i>interval</i> (periodic wakeup).</td><td>One WaitSet per process is the real-time runner's only blocking call.</td><td>source; demos 01, 04</td></tr>
+<tr><td>A wakeup does <b>not consume</b> the notification. The caller must <code>try_wait()</code>, or the WaitSet wakes again at once (busy loop).</td><td>The runner drains every fired listener before it steps nodes.</td><td>source doc comment</td></tr>
+<tr><td>Python <code>wait_and_process()</code> returns after <b>one</b> wakeup with the list of fired attachments (it calls Rust <code>wait_and_process_once</code>).</td><td>The runner keeps its own loop. Good: the loop is ours.</td><td>source</td></tr>
+<tr><td>Intervals and deadlines read the <b>system clock inside iceoryx2</b> (<code>ClockType::Monotonic</code>). An interval fires on the grid start&nbsp;+&nbsp;k&middot;T. Several missed periods are reported <b>once</b>, with no k.</td><td>No clock can be injected. So the runner must not use <code>attach_interval</code>/<code>attach_deadline</code> for node timing. It keeps its own timer queue on an injected clock and passes <code>wait_and_process_with_timeout(next&nbsp;timer&nbsp;&minus;&nbsp;now)</code>.</td><td>source; demo 04</td></tr>
+<tr><td><code>SignalHandlingMode.Disabled</code> plus <code>attach_notification_fd(FileDescriptor.non_owning_new(r))</code> lets our <code>Shutdown</code> self-pipe wake the WaitSet.</td><td>Shutdown stays ours. iceoryx2 does not consume the signal.</td><td>demo 04 (SIGTERM ends both variants cleanly)</td></tr>
+<tr><td><code>Listener.blocking_wait</code> does not check signals; the WaitSet does.</td><td>Never block on a listener directly.</td><td>source (step 1 of this repo)</td></tr>
+<tr><td>Events: at least once, repeated notifications before a wakeup collapse, order undefined, no payload except an integer event id (bounded by the service's <code>event_id_max_value</code>).</td><td>An event cannot carry a timestamp or data. Data and stamps go in the data service.</td><td>book: event</td></tr>
+<tr><td>Event services can emit system events: <code>notifier_created_event</code>, <code>notifier_dropped_event</code>, <code>notifier_dead_event</code> (sent when a dead node is cleaned up, e.g. by <code>node.try_cleanup_dead_nodes()</code>).</td><td>Liveness is a control-flow concern. A missed deadline is the trigger to look for dead nodes.</td><td>demo 01: sensor killed with SIGKILL; deadline missed after 250 ms; cleanup emits the dead event</td></tr>
+<tr><td><b>Blackboard:</b> one creator, keys fixed at creation, readers read the latest value, a late joiner reads it at once. <code>get()</code> returns the value with a generation counter (<code>is_up_to_date</code>). Opening fails until the creator exists.</td><td>The natural home for state: mission, vehicle state, obstacle picture, setpoints. The runner should create services before nodes start (the book's "central daemon" pattern).</td><td>demo 02</td></tr>
+<tr><td>Blackboard entries are consistent one by one. Two entries are <b>not</b> updated together.</td><td>One state port = one entry = one struct. Never split one logical value across keys.</td><td>demo 02 (GOAL and PHASE are two updates)</td></tr>
+<tr><td><b>Request-response:</b> the reply is correlated by iceoryx2 (<code>PendingResponse</code>); a request can get a stream of replies. Wakeups need separate event services (server, client); the client may put its listener id in the request user header so the server wakes only that client.</td><td>Operator command &rarr; verdict is request-response, not two streams keyed by an id.</td><td>demo 03; example <code>request_response_with_events</code></td></tr>
+<tr><td>After <code>notify()</code> returns, and the peer learns that by any other channel, the peer's <code>try_wait()</code> sees the notification.</td><td>A barrier in the sim runner can rely on "notified before the barrier = visible after it".</td><td>scratch test: 0 of 3000 missing</td></tr>
+<tr><td>Measured wake latency, Python, this Mac: 20&ndash;300&nbsp;&micro;s from <code>send</code>+<code>notify</code> to the reader's step.</td><td>Event-triggered real-time hops cost well under 1 ms, against up to 100 ms now.</td><td>demos 01, 03</td></tr>
+</table>
+
+<!-- ====================================================================== -->
+<h2 id="patterns">3 Four patterns, iceoryx2 directly</h2>
+<p>Each demo runs its roles as separate processes (real IPC): <code>uv run python examples/iox2/0N_*.py</code>. The excerpts are shortened. Nothing here uses Larry code.</p>
+
+<h3>3.1 Data + wakeup, with a deadline (<code>01_data_and_wakeup.py</code>)</h3>
+<pre># sensor: a period (interval), then data first, wakeup second
+tick = waitset.attach_interval(iox2.Duration.from_millis(100))
+...
+publisher.send_copy(Distance(time.monotonic_ns(), meters))
+notifier.notify()            # the reader always finds the sample when it wakes
+
+# brake: no timer. Wake on data, or when data is late
+guard = waitset.attach_deadline(listener, iox2.Duration.from_millis(250))
+fired, result = waitset.wait_and_process()
+for a in fired:
+    if a.has_missed_deadline(guard): ...      # sensor late or dead -> controlled stop
+    if a.has_event_from(guard):
+        listener.try_wait()                   # consume, or the WaitSet spins
+        while (s := subscriber.receive()) is not None: ...</pre>
+<pre class="out"> 1.150s  brake     distance  4.0 m  wake latency  151.7 us  BRAKE
+ 1.503s  launcher  stopping sensor (SIGKILL: no clean shutdown)
+ 1.702s  brake     MISSED DEADLINE: no distance for 250 ms -> controlled stop; check for dead nodes
+ 1.711s  brake       try_cleanup_dead_nodes: CleanupState { cleanups: 1, failed_cleanups: 0 }
+ 1.712s  brake     event: sensor's node was found dead</pre>
+<p>A missed deadline replaces the branch's <code>max_age_s</code> staleness check, and it fires even when nothing arrives at all.</p>
+
+<h3>3.2 State + "it changed" (<code>02_state_and_change.py</code>)</h3>
+<pre># owner: one blackboard, keys fixed at creation
+board = (node.service_builder(name).blackboard_creator(ctypes.c_uint64)
+         .add(ctypes.c_uint64(PHASE), ctypes.c_uint32(0))
+         .add(ctypes.c_uint64(GOAL), Goal(0.0, 0.0)).create())
+phase = board.writer_builder().create().entry(ctypes.c_uint64(PHASE), ctypes.c_uint32)
+phase.update_with_copy(ctypes.c_uint32(k))
+notifier.notify_with_custom_event_id(phase.entry_id)     # payload = "which entry changed"
+
+# reader: wakes only on a change, reads the current value
+changed = {e.id.as_value for e in listener.try_wait()}
+if phase.entry_id.as_value in changed: v = phase.get().decode_as(ctypes.c_uint32)</pre>
+<pre class="out"> 0.828s  mission   phase := LEAVE_BASE
+ 0.828s  planner   woke: PHASE changed -> LEAVE_BASE
+ 1.048s  late      joined late; current phase is LEAVE_BASE (no history needed)
+ 1.554s  late      0.5 s later my copy is up to date: False</pre>
+
+<h3>3.3 Request + reply (<code>03_request_and_reply.py</code>)</h3>
+<pre># operator (client)
+pending = client.send_copy(Command(LEAVE_BASE, ...)); wake_server.notify()
+guard = waitset.attach_deadline(wake_me, iox2.Duration.from_millis(300))  # no reply -> retry
+while (resp := pending.receive()) is not None: ...        # correlated by iceoryx2
+
+# mission (server): sleeps until a request comes
+while (req := server.receive()) is not None:
+    req.send_copy(Verdict(judge(req.payload().contents), ...)); wake_client.notify()</pre>
+<pre class="out"> 0.330s  mission   request LEAVE_BASE (woke after 199 us) -> TEMPORARILY_REJECTED
+ 0.330s  mission   request START_UP (woke after 31 us) -> ACCEPTED
+ 0.330s  operator  LEAVE_BASE: ACCEPTED (reply woke me after 29 us)</pre>
+
+<h3>3.4 Several triggers, and who owns time (<code>04_triggers_runner_owns_time.py</code>)</h3>
+<p>One planner wakes on its period, on "phase changed", and on shutdown. Two versions:</p>
+<pre># (a) WaitSet owns time: simple, but the clock is inside iceoryx2 (no sim, no k)
+tick = ws.attach_interval(iox2.Duration.from_nanos(PERIOD_NS))
+
+# (b) runner owns time: our schedule on an injected clock; the WaitSet only sleeps
+next_tick = t0 + PERIOD_NS
+fired, _ = ws.wait_and_process_with_timeout(iox2.Duration.from_nanos(max(next_tick - clock(), 0)))
+if clock() >= next_tick: step(t=next_tick); next_tick += PERIOD_NS     # t = scheduled time
+stop = ws.attach_notification_fd(iox2.FileDescriptor.non_owning_new(shutdown_r))</pre>
+<pre class="out">t=0.200  replan (period)          t = scheduled time
+t=0.385  replan (phase changed)   t = arrival time
+t=0.400  replan (period)          t = scheduled time
+t=1.279  shutdown</pre>
+<p>Version (b) is the base of Larry's real-time runner. It gives each step a time from our clock. In sim, the same timer queue runs on a <code>ManualClock</code>, and no WaitSet is used. The open question is what <code>t</code> a data-triggered step gets (here: arrival time). §5 answers it.</p>
+
+<!-- ====================================================================== -->
+<h2 id="larry">4 Larry: data and control flow per node</h2>
+
+<p>Mission-unit nodes as on the branch, re-typed with the proposed port kinds. In sim, the sensor sources are the sim world's outputs (sensor-pipeline outputs), on the same ports. The control unit and the operator are other computers behind MAVLink. <span class="trig">Bold</span> inputs trigger a step; the others are read when the node steps for another reason.</p>
+
+<svg viewBox="0 0 1060 400" width="100%" role="img" aria-label="Mission unit data and control flow">
+  <defs>
+    <marker id="aS" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2f6fb3"/></marker>
+    <marker id="aT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2e8b57"/></marker>
+    <marker id="aR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7a4fb5"/></marker>
+    <marker id="aX" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8a8f96"/></marker>
+  </defs>
+  <rect x="5" y="5" width="840" height="390" rx="10" fill="none" stroke="#c9d1d9" stroke-dasharray="6 4"/>
+  <text x="15" y="24" font-size="12" fill="#5b6672">mission unit (iceoryx2)</text>
+
+  <!-- edges: solid = triggers, dashed = read only. stream blue, state green, request purple -->
+  <!-- ultrasonic -> brake -->
+  <line x1="170" y1="60" x2="258" y2="60" stroke="#2f6fb3" stroke-width="2.4" marker-end="url(#aS)"/>
+  <text x="178" y="52" font-size="10" fill="#2f6fb3">distance</text>
+  <!-- ultrasonic -> fusion -->
+  <line x1="170" y1="70" x2="258" y2="135" stroke="#2f6fb3" stroke-width="2.4" marker-end="url(#aS)"/>
+  <!-- lidar -> fusion -->
+  <line x1="170" y1="150" x2="258" y2="150" stroke="#2f6fb3" stroke-width="2.4" marker-end="url(#aS)"/>
+  <text x="185" y="165" font-size="10" fill="#2f6fb3">lidar</text>
+  <!-- brake -> cu_bridge -->
+  <path d="M410,55 C560,40 600,40 718,52" fill="none" stroke="#2f6fb3" stroke-width="2.4" marker-end="url(#aS)"/>
+  <text x="520" y="38" font-size="10" fill="#2f6fb3">brake</text>
+  <!-- brake -> mission -->
+  <line x1="400" y1="75" x2="490" y2="222" stroke="#2f6fb3" stroke-width="2.4" marker-end="url(#aS)"/>
+  <!-- fusion -> planner (state, read) -->
+  <line x1="410" y1="145" x2="488" y2="145" stroke="#2e8b57" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#aT)"/>
+  <text x="447" y="139" font-size="10" fill="#2e8b57">obstacle</text>
+  <!-- fusion -> operator_bridge (state, read) -->
+  <path d="M380,170 C420,330 600,330 718,318" fill="none" stroke="#2e8b57" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#aT)"/>
+  <!-- battery -> mission -->
+  <line x1="170" y1="310" x2="488" y2="245" stroke="#2e8b57" stroke-width="2.4" marker-end="url(#aT)"/>
+  <text x="250" y="300" font-size="10" fill="#2e8b57">battery</text>
+  <!-- mission -> planner (state, trig) -->
+  <line x1="560" y1="212" x2="560" y2="172" stroke="#2e8b57" stroke-width="2.4" marker-end="url(#aT)"/>
+  <text x="566" y="196" font-size="10" fill="#2e8b57">mission</text>
+  <!-- mission -> cu_bridge (maneuver, trig) -->
+  <line x1="610" y1="215" x2="735" y2="78" stroke="#2e8b57" stroke-width="2.4" marker-end="url(#aT)"/>
+  <text x="660" y="190" font-size="10" fill="#2e8b57">maneuver</text>
+  <!-- mission -> operator_bridge (state, read) -->
+  <line x1="610" y1="250" x2="722" y2="298" stroke="#2e8b57" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#aT)"/>
+  <!-- planner -> cu_bridge (guidance, trig) -->
+  <line x1="640" y1="128" x2="740" y2="88" stroke="#2e8b57" stroke-width="2.4" marker-end="url(#aT)"/>
+  <text x="648" y="104" font-size="10" fill="#2e8b57">guidance</text>
+  <!-- cu_bridge -> mission (cu_status trig) -->
+  <path d="M760,82 C770,180 700,230 642,236" fill="none" stroke="#2e8b57" stroke-width="2.4" marker-end="url(#aT)"/>
+  <text x="742" y="190" font-size="10" fill="#2e8b57">cu_status, vehicle_state</text>
+  <!-- cu_bridge -> planner (vehicle_state read) -->
+  <path d="M800,85 C800,150 720,165 644,160" fill="none" stroke="#2e8b57" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#aT)"/>
+  <!-- operator_bridge -> mission (request) -->
+  <path d="M722,330 C680,345 600,320 590,262" fill="none" stroke="#7a4fb5" stroke-width="2.4" marker-end="url(#aR)"/>
+  <text x="612" y="350" font-size="10" fill="#7a4fb5">command &#8594; verdict (request&#8211;response)</text>
+  <!-- MAVLink -->
+  <line x1="870" y1="58" x2="935" y2="58" stroke="#8a8f96" stroke-width="2" stroke-dasharray="3 3" marker-end="url(#aX)"/>
+  <line x1="935" y1="70" x2="870" y2="70" stroke="#8a8f96" stroke-width="2" stroke-dasharray="3 3" marker-end="url(#aX)"/>
+  <line x1="870" y1="308" x2="935" y2="308" stroke="#8a8f96" stroke-width="2" stroke-dasharray="3 3" marker-end="url(#aX)"/>
+  <line x1="935" y1="320" x2="870" y2="320" stroke="#8a8f96" stroke-width="2" stroke-dasharray="3 3" marker-end="url(#aX)"/>
+  <text x="872" y="95" font-size="10" fill="#8a8f96">MAVLink</text>
+  <text x="872" y="345" font-size="10" fill="#8a8f96">MAVLink, lossy</text>
+
+  <!-- nodes -->
+  <g font-size="13">
+    <rect x="20" y="40" width="150" height="40" rx="6" fill="#fff" stroke="#9aa5b1"/><text x="32" y="58">ultrasonic</text><text x="32" y="73" font-size="10" fill="#5b6672">&#9201; every 100 ms</text>
+    <rect x="20" y="130" width="150" height="40" rx="6" fill="#fff" stroke="#9aa5b1"/><text x="32" y="148">lidar</text><text x="32" y="163" font-size="10" fill="#5b6672">&#9201; every 100 ms</text>
+    <rect x="20" y="290" width="150" height="40" rx="6" fill="#fff" stroke="#9aa5b1"/><text x="32" y="308">battery</text><text x="32" y="323" font-size="10" fill="#5b6672">&#9201; every 1 s</text>
+    <rect x="260" y="40" width="150" height="40" rx="6" fill="#fff" stroke="#9aa5b1"/><text x="272" y="58">emergency_brake</text><text x="272" y="73" font-size="10" fill="#5b6672">&#9889; distance &#8226; &#8987; 250 ms</text>
+    <rect x="260" y="125" width="150" height="45" rx="6" fill="#fff" stroke="#9aa5b1"/><text x="272" y="145">obstacle_fusion</text><text x="272" y="160" font-size="10" fill="#5b6672">&#9889; distance, lidar</text>
+    <rect x="490" y="125" width="150" height="45" rx="6" fill="#fff" stroke="#9aa5b1"/><text x="502" y="145">planner</text><text x="502" y="160" font-size="10" fill="#5b6672">&#9201; 100 ms &#8226; &#9889; mission</text>
+    <rect x="490" y="212" width="150" height="50" rx="6" fill="#fff" stroke="#9aa5b1"/><text x="502" y="232">mission</text><text x="502" y="247" font-size="10" fill="#5b6672">&#9889; commands, brake,</text><text x="502" y="258" font-size="10" fill="#5b6672">cu_status, battery, state</text>
+    <rect x="720" y="40" width="150" height="45" rx="6" fill="#fff" stroke="#9aa5b1"/><text x="732" y="58">cu_bridge</text><text x="732" y="73" font-size="10" fill="#5b6672">&#9889; frames, brake, &#8230; &#8226; &#9200;</text>
+    <rect x="720" y="290" width="150" height="45" rx="6" fill="#fff" stroke="#9aa5b1"/><text x="732" y="308">operator_bridge</text><text x="732" y="323" font-size="10" fill="#5b6672">&#9889; frames, reply &#8226; &#9201; 1 s</text>
+    <rect x="937" y="40" width="115" height="40" rx="6" fill="#f2f3f5" stroke="#8a8f96"/><text x="947" y="58">control unit</text><text x="947" y="73" font-size="10" fill="#5b6672">computer 2</text>
+    <rect x="937" y="290" width="115" height="40" rx="6" fill="#f2f3f5" stroke="#8a8f96"/><text x="947" y="308">operator</text><text x="947" y="323" font-size="10" fill="#5b6672">computer 3</text>
+  </g>
+  <g font-size="11" transform="translate(20,370)">
+    <line x1="0" y1="0" x2="28" y2="0" stroke="#2f6fb3" stroke-width="2.4"/><text x="34" y="4">stream</text>
+    <line x1="90" y1="0" x2="118" y2="0" stroke="#2e8b57" stroke-width="2.4"/><text x="124" y="4">state</text>
+    <line x1="170" y1="0" x2="198" y2="0" stroke="#7a4fb5" stroke-width="2.4"/><text x="204" y="4">request&#8211;response</text>
+    <line x1="330" y1="0" x2="358" y2="0" stroke="#555" stroke-width="2.4"/><text x="364" y="4">solid: triggers a step</text>
+    <line x1="500" y1="0" x2="528" y2="0" stroke="#555" stroke-width="1.6" stroke-dasharray="5 3"/><text x="534" y="4">dashed: read only</text>
+    <text x="650" y="4">&#9201; period &#8226; &#9889; on write &#8226; &#8987; deadline &#8226; &#9200; node-requested wakeup</text>
+  </g>
+</svg>
+
+<table>
+<tr><th>Node</th><th>Data in</th><th>Data out</th><th>Control: what makes it step</th><th>On the branch (hack it removes)</th></tr>
+<tr><td><code>ultrasonic</code>, <code>lidar</code><br><span class="small">sensor-pipeline outputs; sim world in sim</span></td><td>&mdash;</td><td><span class="k-stream">stream</span> <code>Distance</code></td><td>&#9201; period 100 ms (on the vehicle: the driver's data-ready)</td><td>&mdash;</td></tr>
+<tr><td><code>battery</code></td><td>&mdash;</td><td><span class="k-state">state</span> <code>Battery</code></td><td>&#9201; period 1 s</td><td>was a stream read as "latest"</td></tr>
+<tr><td><code>emergency_brake</code></td><td><span class="trig k-stream">distance</span> (depth 3)</td><td><span class="k-stream">stream</span> <code>BrakeCommand</code></td><td>&#9889; distance written; &#8987; no distance for 250 ms &rarr; brake (fail-safe)</td><td>one period per hop (E-04); <code>max_age_s</code> staleness check; the <code>OBSTACLE_TOO_CLOSE</code> event (redundant once distance triggers)</td></tr>
+<tr><td><code>obstacle_fusion</code></td><td><span class="trig k-stream">distance</span>, <span class="trig k-stream">lidar</span></td><td><span class="k-state">state</span> <code>Obstacle</code></td><td>&#9889; either input written</td><td>&mdash;</td></tr>
+<tr><td><code>mission</code></td><td><span class="trig k-req">commands</span> (serves), <span class="trig k-stream">brake</span>, <span class="trig k-state">cu_status</span>, <span class="trig k-state">battery</span>, <span class="trig k-state">vehicle_state</span></td><td><span class="k-state">state</span> <code>Mission</code>, <span class="k-state">state</span> <code>ManeuverRequest</code>; replies (verdicts)</td><td>&#9889; any input; no period needed</td><td><code>Mission</code> and maneuver republished every tick; verdicts as a stream keyed by command id; <code>PhaseChange</code> stream (the state's change notification replaces it; keep a log stream only if a consumer needs every transition)</td></tr>
+<tr><td><code>planner</code></td><td><span class="trig k-state">mission</span>, <span class="k-state">vehicle_state</span>, <span class="k-state">obstacle</span></td><td><span class="k-state">state</span> <code>Guidance</code> (setpoint)</td><td>&#9201; 100 ms; &#9889; mission changed (replan at once)</td><td>planner and trajectory merged to save a tick (OQ-09)</td></tr>
+<tr><td><code>cu_bridge</code></td><td><span class="trig k-stream">downlink frames</span>, <span class="trig k-stream">brake</span>, <span class="trig k-state">maneuver</span>, <span class="trig k-state">guidance</span></td><td><span class="k-stream">stream</span> uplink frames; <span class="k-state">state</span> <code>State</code>, <code>ControlUnitStatus</code></td><td>&#9889; any input; &#9200; heartbeat (1 s) and retry (0.3 s) as node-requested wakeups</td><td>retry and heartbeat checked every tick</td></tr>
+<tr><td><code>operator_bridge</code></td><td><span class="trig k-stream">uplink frames</span>, <span class="k-state">mission</span>, <span class="k-state">vehicle_state</span>, <span class="k-state">obstacle</span>; <span class="trig k-req">verdict replies</span></td><td><span class="k-stream">stream</span> downlink frames; requests (commands)</td><td>&#9889; frames, replies; &#9201; telemetry 1 s</td><td>verdicts as a stream it had to keep for re-acks (still keeps a reply cache per MAVLink command id: protocol state, fine)</td></tr>
+</table>
+
+<p class="small">Bridges stay pure nodes: frames are an IDL message on a stream, and the link transport does the UDP I/O (<code>lessons-learned.md</code> §5).</p>
+
+<!-- ====================================================================== -->
+<h2 id="semantics">5 Abstract semantics: ports, triggers, logical time</h2>
+
+<h3>5.1 Data: three port kinds</h3>
+<table>
+<tr><th>Kind</th><th>Meaning</th><th>Reader sees per step</th><th>Writers</th></tr>
+<tr><td><span class="k-stream">Stream[T]</span></td><td>Every message matters, in order</td><td>The messages written since its last step (depth, drop oldest), each stamped</td><td>one</td></tr>
+<tr><td><span class="k-state">State[T]</span></td><td>A value that holds until it changes</td><td>The current value and its stamp (or "never written"), plus <code>changed</code> since its last step</td><td>one (the owner)</td></tr>
+<tr><td><span class="k-req">Request[Q, R]</span></td><td>A question with correlated answers</td><td>Server: new requests, each with an opaque id. Client: the replies to its requests, by id</td><td>many clients, one server</td></tr>
+</table>
+<p><b>Events stop being a data port kind.</b> A payload-free event was the tutorial's way to say "something happened". With triggers, "something happened" is "this port was written". A discrete happening with data (an alarm, a phase change for a log) is a <code>Stream</code> of a small message. iceoryx2 events stay, inside the transport, as the wakeup of each triggering port.</p>
+
+<h3>5.2 Control: four trigger kinds</h3>
+<p><b>Rule: the receiver declares every trigger.</b> A trigger belongs to the node whose step it activates. <code>port</code> in <code>OnWrite(port)</code> and <code>Deadline(port, d)</code> is one of that node's <i>inputs</i>. A writer never names a trigger: it writes its port, and it does not know who reacts. This is the iceoryx2 rule too: a notifier does not know its listeners.</p>
+<table>
+<tr><th>Trigger</th><th>Declared by</th><th>Activation at logical time</th><th>Mechanism (iceoryx2, real time)</th></tr>
+<tr><td>&#9201; <code>Every(period, offset)</code></td><td>The activated node. No port, no other node.</td><td>t<sub>0</sub> + offset + k&middot;period</td><td>The runner's timer queue (not <code>attach_interval</code>: §3.4)</td></tr>
+<tr><td>&#9889; <code>OnWrite(port)</code></td><td><b>The reader</b> of <code>port</code></td><td>The stamp of the write (see 5.3). Several writes at one instant give one activation.</td><td>Source side: after each write, the writer's runner notifies the port's event service. Receiver side: the reader's runner attaches the listener to its WaitSet, only if the reader declares <code>OnWrite</code> on that port.</td></tr>
+<tr><td>&#8987; <code>Deadline(port, d)</code></td><td><b>The reader</b> of <code>port</code></td><td>Last write's stamp + d, if no new write came by then (re-armed by each write)</td><td>Receiver side only: the reader's timer queue, re-armed by the stamps it reads (not <code>attach_deadline</code>, for the same reason)</td></tr>
+<tr><td>&#9200; <code>WakeAt</code> (node output)</td><td>The activated node, for itself (source = receiver)</td><td>The time the node asked for in its last step. It replaces the previous request. Pure: an output like any other.</td><td>The runner's timer queue</td></tr>
+</table>
+<p>Consequences of the rule:</p>
+<ul>
+<li><b>One port, different reactions.</b> Two readers of <code>distance</code> decide separately: <code>emergency_brake</code> declares <code>OnWrite("distance")</code> and <code>Deadline("distance", 250&nbsp;ms)</code>, another node could read it without a trigger (a dashed edge in §4, as the planner does with <code>obstacle</code>). The sensor does not change.</li>
+<li><b>The source side has no choice to make.</b> The writer's runner notifies after every write to a port that has at least one <code>OnWrite</code> reader. The graph is fixed by the config, so <code>larry.config check</code> computes this set once. The node code never sees it.</li>
+<li><b>Request ports follow the same rule.</b> The server declares <code>OnWrite</code> on its request input. The client declares <code>OnWrite</code> (and, if it wants, <code>Deadline</code>) on its reply input, as in §3.3.</li>
+<li><b>The causality check (5.3) reads the receivers' declarations.</b> An edge writer&nbsp;&rarr;&nbsp;reader triggers only if the reader declared <code>OnWrite</code> on it.</li>
+</ul>
+<p>All triggers of one node at one instant merge into <b>one</b> activation. The step gets the set of causes, so it knows why it runs.</p>
+
+<h3>5.3 Logical time</h3>
+<p>Notation follows <code>docs/lockstep.md</code>. Time is <i>superdense</i>: an instant is a pair &tau; = (t, m), with t the time in ns and m a microstep, ordered lexicographically. Node i's activation at &tau; is</p>
+<p style="text-align:center"><i>(x<sub>i</sub><sup>+</sup>, y<sub>i</sub>) = f<sub>i</sub>(x<sub>i</sub>, u<sub>i</sub>(&tau;), &tau;, c)</i>,</p>
+<p>with c the set of causes. Every output written in that step is <b>stamped &tau;</b>.</p>
+<ol>
+<li><b>Zero logical delay.</b> A write stamped (t, m) triggers its <code>OnWrite</code> readers at (t, m+1). So sensor&nbsp;&rarr;&nbsp;brake&nbsp;&rarr;&nbsp;cu_bridge all happen at the sensor's t, as on the vehicle, where the real compute time is microseconds. An optional per-node delay &delta;<sub>i</sub> &gt; 0 (a model of compute time) gives (t + &delta;<sub>i</sub>, 0) instead.</li>
+<li><b>Jacobi inside an instant.</b> All activations at one &tau; read the values as they were before &tau;, then all their writes take effect. The result does not depend on the order in which nodes run at &tau;. This is <code>lockstep.md</code>'s argument, applied per instant instead of per tick.</li>
+<li><b>Determinism.</b> Fix initial states, parameters, and external inputs. Then the sequence of activations, inputs, and outputs is unique. Each instant is a function of the earlier ones, and the set of next instants is fixed by the timers and the writes.</li>
+<li><b>Causality check (static).</b> A cycle of <code>OnWrite</code> edges with all &delta; = 0 would not advance time (infinite microsteps). <code>larry.config check</code> rejects it. A cycle is fine if one edge on it is read-only or has &delta; &gt; 0. Larry has two such cycles today: mission &rarr; <code>maneuver</code> &rarr; cu_bridge &rarr; <code>cu_status</code> &rarr; mission, and operator_bridge &rarr; request &rarr; mission &rarr; reply &rarr; operator_bridge. Neither loops in practice: cu_bridge writes <code>cu_status</code> only when a downlink frame arrives (link delay &gt; 0), and the operator bridge sends a request only for an uplink frame. A check on whole nodes cannot see this. So a node must be able to declare <b>which causes can write which outputs</b> (default: all). With that, both cycles pass the check (D8, in §9).</li>
+</ol>
+
+<h3>5.4 Which t does a real-time step get?</h3>
+<p>Proposal (D2): the same as in sim. A data-triggered step gets the <b>stamp of the write that triggered it</b>, not the arrival time. Its outputs carry that stamp. A timer-triggered step gets its scheduled time. The runner measures the <b>lag</b> = physical now &minus; logical t. A lag above a budget is a fault (this is where R-N-02 is checked, in physical time, on real hardware). Consequences:</p>
+<ul>
+<li>Sim and real runs mean the same thing by t. Only the lag differs, and the lag never reaches the logic.</li>
+<li>Cross-computer stamps need clock alignment (E-13). Inside the MU it is one clock.</li>
+<li>A write that arrives with a stamp older than the reader's last activation (a slow writer) is late. The runner gives it the reader's current time and counts it (<code>late</code>), as <code>Periodic</code> does today.</li>
+</ul>
+<p class="small">Prior art with the same model: Lingua Franca reactors (logical time, superdense time, deadlines as lag bounds), the Ptolemy II discrete-event domain, PTIDES for distributed systems, and FMI 3.0 event mode for co-simulation.</p>
+
+<!-- ====================================================================== -->
+<h2 id="runners">6 Runners</h2>
+
+<h3>6.1 Real time (one process, one or more nodes)</h3>
+<pre>timers = TimerQueue(clock)                 # Every, Deadline, WakeAt of all nodes in this process
+ws     = WaitSet(signals disabled); attach every triggering port's listener; attach shutdown fd
+loop:
+    fired = ws.wait_and_process_with_timeout(timers.next() - clock.now())
+    if shutdown: break
+    drain every fired listener (try_wait)          # or the WaitSet spins
+    acts  = timers.due(clock.now()) + on_write(fired)   # merged per node, each with (t, causes)
+    reads = {n: read inputs of n for n in acts}         # all reads first: a consistent snapshot
+    for n in acts: state[n], out[n] = n.step(state[n], reads[n], t[n], causes[n])
+    for n in acts: write out[n] (stamped t[n]); notify; update n's WakeAt and Deadlines
+    record (t, causes, reads, outputs) per activation</pre>
+<p>"All reads first" fixes the group-read problem from the branch (<code>lessons-learned.md</code> §4).</p>
+
+<h3>6.2 Sim, one process</h3>
+<p>A discrete-event scheduler on a <code>ManualClock</code>: a priority queue of (&tau;, node). Pop the smallest &tau;, take every activation at &tau;, apply 6.1's read&ndash;step&ndash;write body, push the triggered activations and timers. No WaitSet. The memory transport is enough, and the iceoryx2 transport also works because it is one process.</p>
+
+<h3>6.3 Sim across processes (the external runner owns time only)</h3>
+<p>A round per instant &tau;, with two barriers. The runner sees times, never data.</p>
+<ol>
+<li>Each process reports its earliest pending &tau;<sub>p</sub> (timers + writes already received). The runner grants &tau;* = min<sub>p</sub> &tau;<sub>p</sub>.</li>
+<li><b>Step phase.</b> Every process with activations at &tau;* reads and steps them, and <i>holds</i> the outputs. Barrier.</li>
+<li><b>Commit phase.</b> Every process writes the held outputs to the real services (blackboard, pub-sub, request-response) and notifies. Links send their frames plus an end-of-commit marker (the branch's <code>LARRY_TICK</code>, generalized). Barrier. Then each process drains its listeners: by §2, every notification of the commit is visible.</li>
+</ol>
+<p><b>Why two phases:</b> a blackboard keeps no history. Without the commit barrier, a reader in another process could see a value written at the same &tau;, which breaks Jacobi (5.3). With it, the real iceoryx2 services run unchanged in sim: no second service layout (this removes OQ-20).</p>
+<p><b>Cost:</b> two round trips per instant. The branch measured about 0.4 ms per barrier with 7&ndash;10 processes, so about 1 ms per instant. Instants are about as many as ticks were, plus microsteps on event chains. Later optimization: grant a window when the lookahead allows it (conservative PDES, Chandy&ndash;Misra&ndash;Bryant, already in <code>lockstep.md</code> §4).</p>
+
+<!-- ====================================================================== -->
+<h2 id="mapping">7 Mapping each port kind to iceoryx2</h2>
+<table>
+<tr><th>Port</th><th>iceoryx2 services (same name S)</th><th>Writer</th><th>Reader</th></tr>
+<tr><td><span class="k-stream">Stream[T]</span></td><td>pub-sub S (T, user header = stamp &tau;) + event S</td><td><code>send</code>, then <code>notify(WRITTEN)</code></td><td>trigger: listener on the WaitSet; read: drain <code>receive()</code>, copy out</td></tr>
+<tr><td><span class="k-state">State[T]</span></td><td>blackboard S, one key, value = T with its <code>Header</code> stamp + event S</td><td><code>update_with_copy</code>, then <code>notify(entry_id)</code></td><td><code>get()</code>, copy out; <code>changed</code> from the generation counter</td></tr>
+<tr><td><span class="k-req">Request[Q,R]</span></td><td>request-response S (Q, R; request user header = client listener id + stamp) + events S/server, S/client</td><td>client: <code>send</code> + notify server; server: <code>send_copy</code> reply + notify that client only</td><td>server: drain <code>receive()</code>, keep <code>ActiveRequest</code> by opaque id; client: drain each <code>PendingResponse</code></td></tr>
+<tr><td>Timers, deadlines</td><td>none (runner's timer queue on its clock)</td><td colspan="2">never <code>attach_interval</code>/<code>attach_deadline</code>: they read iceoryx2's own clock</td></tr>
+<tr><td>Liveness</td><td>event services' <code>notifier_dead_event</code></td><td colspan="2">a port <code>Deadline</code> miss makes the runner call <code>try_cleanup_dead_nodes()</code>; the dead event reaches the node as a cause</td></tr>
+<tr><td>Shutdown</td><td>none (our self-pipe on the WaitSet)</td><td colspan="2"><code>SignalHandlingMode.Disabled</code> on nodes and WaitSets</td></tr>
+</table>
+<p><b>Service creation.</b> The runner creates every service of the checked graph before any node starts (the book's "central daemon" pattern), with the settings from the graph (E-11). Blackboards need their creator first, so this also removes the open-then-create retry loops.</p>
+
+<!-- ====================================================================== -->
+<h2 id="api">8 Node API sketch</h2>
+<pre>@register("safety.emergency_brake")
+@final
+@dataclass(frozen=True, slots=True)
+class EmergencyBrake(AbstractNode[State, Inputs, Outputs]):
+    threshold_m: float = 5.0
+    name: str = "emergency_brake"
+    triggers: ClassVar = (OnWrite("distance"), Deadline("distance"))   # kinds; numbers from config
+
+    @override
+    def init(self) -> State: ...
+
+    @override
+    def step(self, state: State, inputs: Inputs, act: Activation, /) -> tuple[State, Outputs]:
+        if Missed("distance") in act.causes:
+            return state, Outputs(brake=(BrakeCommand(engaged=True, ...),))
+        ...
+
+@final
+@dataclass(frozen=True, slots=True)
+class Inputs:
+    distance: Annotated[tuple[Distance, ...], StreamIn(Distance, depth=3)]
+
+@final
+@dataclass(frozen=True, slots=True)
+class Outputs:
+    brake: Annotated[tuple[BrakeCommand, ...], StreamOut(BrakeCommand)] = ()
+
+# Activation: t (logical time, ns), m (microstep), causes: frozenset[Cause]
+# StateIn[T] gives Latest[T] (value | None, stamp, changed); RequestIn gives tuple[Incoming[Q], ...];
+# outputs may contain replies: tuple[Reply[R], ...] and wake_at: Time | None.</pre>
+<p>Config sets the numbers: <code>[nodes.emergency_brake.triggers] distance_deadline_ms = 250</code>, <code>period_ms</code> per node. <code>check</code> validates them against the declared kinds, and it runs the causality check (5.3).</p>
+
+<!-- ====================================================================== -->
+<h2 id="decisions">9 Decisions for the owner</h2>
+<div class="dec">
+<p><b>D1 Port kinds.</b> Stream, State, Request; drop Event as a data port (5.1). <i>Recommend: yes.</i></p>
+<p><b>D2 Time of a data-triggered real-time step.</b> (a) the trigger's stamp, plus a lag check (5.4); (b) the arrival time from the runner's clock. <i>Recommend (a): sim and real then share one meaning of t.</i></p>
+<p><b>D3 Default logical delay.</b> &delta; = 0 with microsteps, or a fixed small &delta; per node. <i>Recommend &delta; = 0 by default, &delta; configurable per node; link transports always have &delta; &gt; 0 (from the link model).</i></p>
+<p><b>D4 Cross-process sim protocol.</b> Two-phase rounds with real iceoryx2 services (6.3), or one barrier with stamped pub-sub for every kind (State emulated in the transport). <i>Recommend two-phase: real services in sim, one service layout.</i></p>
+<p><b>D5 Where triggers are declared.</b> Kinds on the node class, numbers in config (8). <i>Recommend: yes.</i></p>
+<p><b>D6 Node-requested wakeups (<code>wake_at</code>).</b> Needed for retries and heartbeats in bridges. <i>Recommend: yes, as an output.</i></p>
+<p><b>D7 The tutorial's events</b> (<code>DistanceEvent</code>, <code>HealthEvent</code>). Delete them, or keep them as streams of an enum. <i>Recommend: delete; the brake triggers on distance.</i></p>
+<p><b>D8 Per-cause output declarations.</b> A node may declare, for example, <code>effects={"downlink": ("cu_status", "vehicle_state")}</code>, so the causality check works per output, not per node (5.3). This is what Lingua Franca calls a reaction's triggers and effects. <i>Recommend: yes, optional, default "every cause may write every output"; the runner enforces it (writing an undeclared output is an error).</i></p>
+</div>
+<div class="note">
+<p><b>Not decided here.</b> Multi-rate needs nothing extra (periods are per node). Cross-computer sim (OQ-21) uses the same round protocol over MAVLink link transports. Recording changes: one record per activation (t, m, causes, reads, outputs) instead of per tick. State reads are recorded as values, so replay stays pure.</p>
+</div>
+
+<!-- ====================================================================== -->
+<h2 id="plan">10 Migration plan on <code>main</code></h2>
+<ol>
+<li><b>Semantics first, in memory.</b> <code>Activation</code>, the trigger kinds, <code>StateIn/Out</code>, <code>RequestIn/Out</code> in <code>larry.ports</code>; the discrete-event runner (6.2) on the memory transport. Port the two existing nodes. Tests: determinism, Jacobi independence of node order, causality check, deadline and <code>wake_at</code> behaviour. Update <code>lockstep.md</code> to superdense time.</li>
+<li><b>iceoryx2 real-time runner</b> (6.1) with the WaitSet, our timer queue, and the shutdown fd; service creation from the graph (7). Test: the 01&ndash;04 demo behaviours through Larry nodes; wake latency.</li>
+<li><b>Config:</b> triggers in TOML, checked; causality check in <code>larry.config check</code>.</li>
+<li><b>Bring the branch's features back one by one</b> on the new model: sim world and fakes, mission, planner, fusion, bridges, then the cross-process round protocol (6.3), then recording and replay per activation. Each one is a reviewed step, not a subagent sprint.</li>
+</ol>
+
+</body>
+</html>
