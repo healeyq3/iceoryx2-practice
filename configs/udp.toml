@@ -1,0 +1,52 @@
+# Overlay: the sim world, but both MAVLink links go over real UDP sockets on
+# localhost instead of the fake.link models (roadmap step 14). Real time only.
+#   uv run larry real configs/larry.toml -O configs/udp.toml --duration 30 --show mission
+#
+# Each link has two ends, one per computer: the mission unit's end and the peer's.
+# On the vehicle only the mission unit's two ends exist, with the peers' real addresses.
+# Ports: 14550 is MAVLink's ground-station port (the operator listens there),
+# 14555 the vehicle's; the control-unit link uses the next free pair.
+
+[overlay]
+requires = ["sim.toml"]
+
+# The link models are replaced by the sockets.
+[nodes.cu_up]
+enabled = false
+[nodes.cu_down]
+enabled = false
+[nodes.operator_up]
+enabled = false
+[nodes.operator_down]
+enabled = false
+
+# The peers' receive streams are now written by their link adapters.
+[services]
+cu_uplink_rx = { stream = "larry::MavlinkFrame", external = true }
+operator_rx  = { stream = "larry::MavlinkFrame", external = true }
+
+# Control-unit link.
+[links.mu_cu]   # the mission unit's end
+tx   = "cu_uplink"
+rx   = "cu_downlink"
+bind = "127.0.0.1:14556"
+peer = "127.0.0.1:14557"
+
+[links.cu_mu]   # the control unit's end
+tx   = "cu_downlink_tx"
+rx   = "cu_uplink_rx"
+bind = "127.0.0.1:14557"
+peer = "127.0.0.1:14556"
+
+# Operator link.
+[links.mu_operator]
+tx   = "operator_downlink"
+rx   = "operator_uplink"
+bind = "127.0.0.1:14555"
+peer = "127.0.0.1:14550"
+
+[links.operator_mu]
+tx   = "operator_tx"
+rx   = "operator_rx"
+bind = "127.0.0.1:14550"
+peer = "127.0.0.1:14555"

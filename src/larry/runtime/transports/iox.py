@@ -23,7 +23,7 @@ Schedule (larry.core.triggers) owns time.
 """
 
 import ctypes
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Final, Literal, cast, final, override
 
 import iceoryx2 as iox2
@@ -31,6 +31,7 @@ import iceoryx2 as iox2
 from larry.core.clock import Duration, Time
 from larry.system.graph import EventService, Graph, RequestService, Service, StateService, StreamService
 from larry.core.message import Message
+from larry.mavlink.codec import LINK_DEPTH
 from larry.core.ports import Incoming, ReplyIn, RequestId, Response, StreamIn
 from larry.runtime.transport import (
     AbstractClient,
@@ -118,7 +119,7 @@ class IoxServices:
     def __init__(self, graph: Graph, prefix: str, service_type: iox2.ServiceType = iox2.ServiceType.Ipc) -> None:
         self.node = _node("larry-launcher", service_type)
         self._held: list[object] = []
-        nodes = len(graph.instances) + 2  # every instance, the launcher, one spare (a recorder)
+        nodes = len(graph.instances) + len(graph.links) + 2  # every instance and link adapter, the launcher, one spare
         readers: dict[str, int] = {}
         depth: dict[str, int] = {}
         clients: dict[str, list[str]] = {}
@@ -130,6 +131,9 @@ class IoxServices:
                     depth[s] = max(depth.get(s, 1), spec.depth)
                 if isinstance(spec, ReplyIn):
                     clients.setdefault(s, []).append(inst.name)
+        for link in graph.links:  # an adapter reads its tx stream like a node's StreamIn
+            readers[link.tx] = readers.get(link.tx, 0) + 1
+            depth[link.tx] = max(depth.get(link.tx, 1), LINK_DEPTH)
         for name, service in graph.services.items():
             self._create(prefix, name, service, nodes, readers.get(name, 0) + 1, depth.get(name, 1), clients.get(name, []))
 
@@ -469,13 +473,17 @@ class IoxTransport(AbstractTransport):
         client = self._open(service).request_response(req, rep).open().client_builder().create()
         return _Client(client, req, rep, reply, self._name.encode(), self._notifier(service))
 
-    def waiter(self, watched: Iterable[tuple[str, Literal["data", "event", "reply"]]], shutdown_fd: int) -> "IoxWaiter":
+    def waiter(
+        self, watched: Iterable[tuple[str, Literal["data", "event", "reply"]]], shutdown_fd: int, fds: Mapping[str, int] | None = None
+    ) -> "IoxWaiter":
         """The real-time loop's WaitSet: it wakes on the `watched` services and on `shutdown_fd`.
 
         `watched` comes from larry.runtime.proc.watched: (service, how it is notified).
         "data": the service's event service. "reply": this client's own reply event.
         "event": the Event port's listener, shared with its reader (so ids are not lost).
         Call it after the runner exists: an "event" input needs the inbox the runner made.
+        `fds`: more file descriptors to wake on, by name (a link adapter's socket);
+        `wait` returns the name when one is readable. The caller reads it.
         """
         drains: dict[str, Callable[[], None]] = {}
         listeners: dict[str, iox2.Listener] = {}
@@ -489,7 +497,7 @@ class IoxTransport(AbstractTransport):
                     listener = self._event(*parts).listener_builder().create()
                     listeners[service] = listener
                     drains[service] = _drainer(listener)
-        return IoxWaiter(self._type, listeners, drains, shutdown_fd)
+        return IoxWaiter(self._type, listeners, drains, shutdown_fd, fds or {})
 
 
 def _drainer(listener: iox2.Listener) -> Callable[[], None]:
@@ -504,7 +512,7 @@ def _drainer(listener: iox2.Listener) -> Callable[[], None]:
 class IoxWaiter(AbstractWaiter):
     """An iceoryx2 WaitSet over listeners and the shutdown fd. Only `run_realtime` calls `wait`."""
 
-    __slots__ = ("_ws", "_guards", "_drains", "_stop", "_stop_fd")
+    __slots__ = ("_ws", "_guards", "_drains", "_stop", "_stop_fd", "_fds", "_fd_guards")
 
     def __init__(
         self,
@@ -512,12 +520,15 @@ class IoxWaiter(AbstractWaiter):
         listeners: dict[str, iox2.Listener],
         drains: dict[str, Callable[[], None]],
         shutdown_fd: int,
+        fds: Mapping[str, int],
     ) -> None:
         self._ws = iox2.WaitSetBuilder.new().signal_handling_mode(iox2.SignalHandlingMode.Disabled).create(service_type)
         self._guards = {s: self._ws.attach_notification(listener) for s, listener in listeners.items()}
         self._drains = drains
         self._stop_fd = iox2.FileDescriptor.non_owning_new(shutdown_fd)  # kept alive with the guard
         self._stop = self._ws.attach_notification_fd(self._stop_fd)
+        self._fds = {name: iox2.FileDescriptor.non_owning_new(fd) for name, fd in fds.items()}  # kept alive with the guards
+        self._fd_guards = {name: self._ws.attach_notification_fd(fd) for name, fd in self._fds.items()}
 
     @override
     def wait(self, timeout: Duration | None) -> frozenset[str]:
@@ -532,4 +543,7 @@ class IoxWaiter(AbstractWaiter):
                 if attachment.has_event_from(guard):
                     self._drains[service]()  # consume, or the WaitSet wakes again at once
                     notified.add(service)
+            for name, guard in self._fd_guards.items():
+                if attachment.has_event_from(guard):
+                    notified.add(name)
         return frozenset(notified)

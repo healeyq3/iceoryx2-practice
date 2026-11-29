@@ -9,12 +9,15 @@ Every mode does the same first steps:
 2. create every iceoryx2 service of the graph (larry.runtime.transports.iox.IoxServices);
 3. start one node process per instance (larry.runtime.proc).
 
-real:  each node runs its own real-time loop. The launcher owns no time; it
-       waits for Ctrl+C (or --duration), then stops the nodes with SIGTERM.
+real:  each node runs its own real-time loop, and each `[links.X]` runs a UDP
+       adapter process (larry.runtime.udp). The launcher owns no time; it
+       waits for Ctrl+C (or --duration), then stops them all with SIGTERM.
 sim:   the launcher is the conductor (larry.runtime.sim): it owns logical time and
        drives the node processes over pipes; data goes over iceoryx2.
 --local: the whole graph in this process on the memory bus (a test harness,
        for quick runs; not how Larry runs).
+A config with links runs in real time only: UDP has no logical time. In sim,
+the fake.link nodes model the links instead (configs/sim.toml).
 """
 
 import argparse
@@ -79,15 +82,16 @@ def run_sim(cfg: Resolved, argv: dict[str, list[str]], prefix: str, until_ns: in
         del services
 
 
-def run_real(cfg: Resolved, argv: dict[str, list[str]], prefix: str, duration_s: float | None) -> None:
+def run_real(cfg: Resolved, argv: dict[str, list[str]], link_argv: list[list[str]], prefix: str, duration_s: float | None) -> None:
     """Real time: create the services, start one node process per instance, and wait.
 
     The launcher owns no time here: each node runs its own loop. It waits until Ctrl+C,
-    SIGTERM, `duration_s`, or a node process exits; then it sends SIGTERM to every node
-    (kill after 5 s).
+    SIGTERM, `duration_s`, or a process exits; then it sends SIGTERM to every node
+    and link adapter (kill after 5 s). `link_argv`: the larry.runtime.udp arguments, one per link.
     """
     services = IoxServices(cfg.graph, prefix)
     procs = [subprocess.Popen([sys.executable, "-m", "larry.runtime.proc", *argv[i.name]]) for i in cfg.graph.instances]
+    procs += [subprocess.Popen([sys.executable, "-m", "larry.runtime.udp", *a]) for a in link_argv]
     stop = [False]
 
     def on_signal(_signum: int, _frame: object, /) -> None:
@@ -158,6 +162,8 @@ def main(argv: list[str] | None = None) -> None:
     print(f"config {cfg.hash}: {len(cfg.graph.instances)} nodes, {len(cfg.graph.services)} services", flush=True)
 
     until_ns = int(args.until * NS_PER_S)
+    if args.mode == "sim" and cfg.graph.links:
+        sys.exit(f"links {[ln.name for ln in cfg.graph.links]} run in real time only (UDP has no logical time); in sim, fake.link nodes model them")
     if args.mode == "sim" and args.local:
         hooks = [local_printer(set(args.show))]
         if args.record is not None:
@@ -180,5 +186,6 @@ def main(argv: list[str] | None = None) -> None:
     if args.mode == "sim":
         run_sim(cfg, node_args, prefix, until_ns)
     else:
-        run_real(cfg, node_args, prefix, args.duration)
+        link_args = [[ln.name, "--resolved", str(artifact), "--prefix", prefix] for ln in cfg.graph.links]
+        run_real(cfg, node_args, link_args, prefix, args.duration)
 

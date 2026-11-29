@@ -87,7 +87,7 @@ Add `--record DIR` to any run, then replay `DIR`.
 | `core/` | the node contract: what a node author imports | `ports.py` (the four kinds), `triggers.py` (triggers, causes, `Schedule.take`), `node.py` (the contract); also `clock.py`, `message.py`, `registry.py`, `abstract.py` (the abstract/final pattern) |
 | `idl/`, `messages.py` | messages: the IDL generator and its generated output | `messages.py` is what nodes import |
 | `system/` | what runs and how it is wired | `graph.py` (checks; `fanout`: who a write reaches), `config.py` (TOML → checked graph → artifact) |
-| `runtime/` | executing nodes | `runner.py` (step / commit; the contracts types cannot express), `sim.py` (the conductor: instants, waves), `realtime.py` (the same Schedule on a clock), `transport.py` + `transports/memory.py`, `transports/iox.py` (envelopes, services, the waiter), `launch.py`, `proc.py`, `remote.py` (processes, the control channel), `latency.py` (prompt timer wakeups on macOS) |
+| `runtime/` | executing nodes | `runner.py` (step / commit; the contracts types cannot express), `sim.py` (the conductor: instants, waves), `realtime.py` (the same Schedule on a clock), `transport.py` + `transports/memory.py`, `transports/iox.py` (envelopes, services, the waiter), `launch.py`, `proc.py`, `remote.py` (processes, the control channel), `latency.py` (prompt timer wakeups on macOS), `udp.py` (the UDP link adapter: a process outside the graph) |
 | `record/` | R-N-05 | `recording.py`, `replay.py` |
 | `mavlink/` | the bridges' wire format | `codec.py`, `translate.py`, `reliable.py` (commands with ack and retry) |
 | `nodes/` | Larry's nodes; one directory per kind prefix | start with `safety/emergency_brake.py` (a whole node in 70 lines), then `mission/state_machine.py` and `bridges/` |
@@ -131,7 +131,7 @@ Sim (`configs/sim.toml`, package `fakes`): `sim_world` (dynamics, a wall, sensor
 ## 8 Open items
 
 - **Timer lag in real time** (roadmap 13, bounded). macOS timer coalescing made timer-driven nodes step up to about 5 ms late. Each real-time node thread now asks for latency tier 0 (`runtime/latency.py`): at most about 1.1 ms late. Data-triggered nodes: under 0.1 ms. To go lower: the Mach real-time policy (about 0.07 ms), which needs a CPU budget per node.
-- **No UDP adapter and no interactive operator CLI yet.** The bridges' frame streams are ready for one; on the vehicle it would write the `external` link services.
+- **No interactive operator CLI yet** (roadmap 15). The UDP link adapter exists (`runtime/udp.py`, `[links.X]`); the operator side is still the scripted fake.
 - **Sensor readers and processors** (raw data → Distance) are not written: in sim the world replaces them (about-larry.md §7).
 - **Clearing a fault** (CLEAR_FAULT) is not modelled: brake and controlled stop latch.
 - **Removed from main:** the ZeroMQ transport and the tick runtime.

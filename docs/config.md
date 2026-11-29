@@ -24,10 +24,21 @@ commands   = { request = "larry::OperatorCommand", reply = "larry::CommandVerdic
 
 `external = true` (streams and states): nothing in the graph writes the service; a driver or link adapter does. Without it, a read service with no writer is an error.
 
+```toml
+[links.mu_cu]                 # a UDP link adapter (larry.runtime.udp), real time only
+tx   = "cu_uplink"            # frames to send: a stream of larry::MavlinkFrame that a node writes
+rx   = "cu_downlink"          # frames received: an external stream that only this link writes
+bind = "0.0.0.0:14556"        # local address
+peer = "192.168.1.20:14557"   # the other computer; datagrams from anywhere else are dropped
+```
+
+The launcher starts one adapter process per link (`larry real`); `larry sim` refuses a config with links.
+
 ## 2 Files
 
 - `configs/larry.toml`: the base: the mission unit alone, as on the vehicle.
 - `configs/sim.toml`: overlay: the world outside the mission unit (fakes and link models).
+- `configs/udp.toml`: overlay on `sim.toml`: both links over real UDP on localhost instead of `fake.link` (real time only).
 - `configs/obstacle.toml`, `configs/battery_low.toml`: scenario overlays. Each starts with `[overlay] requires = ["sim.toml"]`; the loader applies the required files first, once each.
 
 Overlay rules:

@@ -9,7 +9,7 @@ What carries the frames is not the bridge's business:
 
 | | Carrier of the frames | Where |
 |---|---|---|
-| vehicle | a UDP adapter writes the `external` link services (`cu_downlink`, `operator_uplink`) and sends the others | not written yet (`architecture.md` §8) |
+| vehicle, or real time on one machine | a UDP link adapter per `[links.X]`: it sends each frame of its `tx` stream as one datagram to `peer`, and writes each frame it receives from `peer` to its `rx` stream (`external`). A datagram of several frames is split (`codec.split_frames`). Real time only. | `runtime/udp.py`, `configs/udp.toml` (both links over localhost) |
 | sim and real time with fakes | `fake.link` nodes: latency, jitter and seeded loss, then the peer's fake | `fakes/nodes/link.py`, `configs/sim.toml` |
 
 A link's delay is a property of the link, so it lives in the node that models the link, in logical time (`WakeAt` for each delivery). This is the one place where a write reaches its reader later than its stamp (`lockstep.md` §5).

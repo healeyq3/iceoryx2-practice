@@ -13,7 +13,9 @@ Checks:
   every client wires RequestOut + ReplyIn to the same service;
 - every read service has a writer (or is `external`: written by a driver outside the graph);
 - no node reads a service it writes;
-- instance names are unique.
+- instance names are unique;
+- links (`Link`): tx and rx are MavlinkFrame streams; tx has a writer in the
+  graph; rx is `external`, has no writer in the graph, and one link only.
 
 `fanout` answers the conductor's question "this port was written; whose input
 does that trigger?" (larry.runtime.sim). It is derived from the wiring only.
@@ -26,6 +28,7 @@ from functools import cached_property
 from typing import Any, final
 
 from larry.core.message import Message
+from larry.messages import MavlinkFrame
 from larry.core.node import AbstractNode
 from larry.core.triggers import Triggers
 from larry.core.ports import (
@@ -91,6 +94,32 @@ type Service = StreamService | StateService | EventService | RequestService
 
 class GraphError(ValueError):
     """A wiring mistake found when a `Graph` is built. The message names the instance, port, or service."""
+
+
+# --- links ------------------------------------------------------------------------------
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Link:
+    """One end of a MAVLink link to another computer, over UDP: `[links.X]` in the config.
+
+    Not a node: it does I/O, so it runs as its own process outside the graph
+    (larry.runtime.udp), in real time only. It sends every frame written to `tx`
+    to `peer`, and writes every frame received from `peer` to `rx`, so it is the
+    one writer of `rx` (an `external` service).
+    """
+
+    name: str
+    """The `[links.X]` key; it names the adapter process."""
+    tx: str
+    """The stream of frames to send (`larry::MavlinkFrame`; a bridge writes it)."""
+    rx: str
+    """The stream of frames received (`larry::MavlinkFrame`, `external`; this link writes it)."""
+    bind: tuple[str, int]
+    """The local UDP address (host, port) to receive on, and to send from."""
+    peer: tuple[str, int]
+    """The other end's UDP address (host, port). Datagrams from any other address are dropped."""
 
 
 # --- instances --------------------------------------------------------------------------
@@ -185,6 +214,8 @@ class Graph:
     services: Mapping[str, Service]
     """Service name -> declaration."""
     instances: tuple[Instance, ...]
+    links: tuple[Link, ...] = ()
+    """UDP link adapters (real time only): processes outside the graph that read and write link services."""
 
     def __post_init__(self) -> None:
         self._check()
@@ -278,6 +309,29 @@ class Graph:
             for port, spec in inst.outputs.items():
                 if isinstance(spec, RequestOut) and inst.service(port) not in servers:
                     raise GraphError(f"{inst.name}.{port}: no server for service {inst.service(port)!r}")
+        self._check_links(writers)
+
+    def _check_links(self, writers: Mapping[str, list[str]]) -> None:
+        """Each link's tx and rx are frame streams; tx has a graph writer; rx is external, unwritten, and one link's only."""
+        link_names = [link.name for link in self.links]
+        if dupes := sorted({n for n in link_names if link_names.count(n) > 1}):
+            raise GraphError(f"duplicate link names: {dupes}")
+        received: dict[str, str] = {}
+        for link in self.links:
+            for role, name in (("tx", link.tx), ("rx", link.rx)):
+                service = self.services.get(name)
+                if not (isinstance(service, StreamService) and service.type is MavlinkFrame):
+                    raise GraphError(f"link {link.name}.{role}: service {name!r} must be a stream of larry::MavlinkFrame")
+            if link.tx not in writers:
+                raise GraphError(f"link {link.name}.tx: nothing in the graph writes {link.tx!r}")
+            rx = self.services[link.rx]
+            if not (isinstance(rx, StreamService) and rx.external):
+                raise GraphError(f"link {link.name}.rx: service {link.rx!r} must be external (the link writes it)")
+            if link.rx in writers:
+                raise GraphError(f"link {link.name}.rx: {link.rx!r} is also written by {writers[link.rx]}; a stream has one writer")
+            if link.rx in received:
+                raise GraphError(f"link {link.name}.rx: {link.rx!r} is also written by link {received[link.rx]}")
+            received[link.rx] = link.name
 
     @staticmethod
     def _check_request_pairs(inst: Instance) -> None:

@@ -19,6 +19,9 @@ uv run larry sim configs/larry.toml -O configs/sim.toml --until 90 --show missio
 # the same in real time
 uv run larry real configs/larry.toml -O configs/sim.toml --duration 30 --show mission
 
+# both MAVLink links over real UDP sockets on localhost (real time only)
+uv run larry real configs/larry.toml -O configs/udp.toml --duration 30 --show mission
+
 # scenarios (overlays): an obstacle; a low battery
 uv run larry sim configs/larry.toml -O configs/obstacle.toml --until 40 --show mission --show emergency_brake
 uv run larry sim configs/larry.toml -O configs/battery_low.toml --until 60 --show mission
@@ -31,7 +34,7 @@ uv run larry replay build/rec --set trajectory.cruise_mps=1.0
 # check a config and write the deployable artifact
 uv run larry check configs/larry.toml -o build/larry.json
 
-uv run pytest            # about 20 s; includes the 15-process sim and real-time runs
+uv run pytest            # about 30 s; includes the 15-process sim and real-time runs
 uv run basedpyright      # strict: 0 errors, 0 warnings
 
 # messages are defined in idl/larry.idl (and idl/larry_mavlink.xml for the bridges); after editing:

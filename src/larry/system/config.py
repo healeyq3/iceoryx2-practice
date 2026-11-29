@@ -29,7 +29,7 @@ from typing import Any, cast, get_type_hints
 import larry.nodes  # noqa: F401  # pyright: ignore[reportUnusedImport]  # importing registers every node kind
 from larry import messages
 from larry.core.message import Message
-from larry.system.graph import EventService, Graph, GraphError, Instance, RequestService, Service, StateService, StreamService
+from larry.system.graph import EventService, Graph, GraphError, Instance, Link, RequestService, Service, StateService, StreamService
 from larry.core.registry import kinds
 
 ARTIFACT_FORMAT = 1
@@ -184,6 +184,25 @@ def _instances(data: Table) -> tuple[Instance, ...]:
     return tuple(out)
 
 
+def _address(where: str, value: object) -> tuple[str, int]:
+    """A UDP address "host:port" as (host, port). Raises ConfigError."""
+    host, sep, port = str(value).rpartition(":") if isinstance(value, str) else ("", "", "")
+    if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise ConfigError(f"{where}: expected \"host:port\" with a port in 1..65535, got {value!r}")
+    return host, int(port)
+
+
+def _links(data: Table) -> tuple[Link, ...]:
+    """One Link per `[links.X]` table: `tx`, `rx` (service names), `bind`, `peer` ("host:port")."""
+    out: list[Link] = []
+    for name, link in _table("links", data.get("links", {})).items():
+        where = f"links.{name}"
+        link = _table(where, link)
+        _expect_keys(where, link, {"tx", "rx", "bind", "peer"}, {"tx", "rx", "bind", "peer"})
+        out.append(Link(name, str(link["tx"]), str(link["rx"]), _address(f"{where}.bind", link["bind"]), _address(f"{where}.peer", link["peer"])))
+    return tuple(out)
+
+
 # --- resolved config and artifact ------------------------------------------------------
 
 
@@ -246,14 +265,14 @@ def resolve(data: Table, sources: tuple[str, ...] = ()) -> Resolved:
     Imports the `node_packages` it names (from NODE_PACKAGES) first, so their
     kinds are registered. Called by `load`, `load_artifact` and replay.
     """
-    _expect_keys("config", data, {"services", "nodes", "node_packages"})
+    _expect_keys("config", data, {"services", "nodes", "links", "node_packages"})
     packages: object = data.get("node_packages", [])
     if not isinstance(packages, list) or any(p not in NODE_PACKAGES for p in cast(list[object], packages)):
         raise ConfigError(f"node_packages: a list from {list(NODE_PACKAGES)}, got {packages!r}")
     for package in cast(list[str], packages):
         _ = importlib.import_module(package)
     try:
-        graph = Graph(_services(data), _instances(data))
+        graph = Graph(_services(data), _instances(data), _links(data))
     except GraphError as e:
         raise ConfigError(f"graph: {e}") from e
     except TypeError as e:  # e.g. a node's declared ports are malformed
