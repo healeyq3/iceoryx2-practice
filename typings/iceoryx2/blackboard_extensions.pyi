@@ -22,8 +22,8 @@ from .type_name import get_type_name
 
 __all__ = ["BlackboardKey", "BlackboardValue"]
 
-K = TypeVar("K", bound=ctypes.Structure)
-V = TypeVar("V", bound=ctypes.Structure)
+K = TypeVar("K", bound=ctypes.Structure | ctypes._SimpleCData[Any])
+V = TypeVar("V", bound=ctypes.Structure | ctypes._SimpleCData[Any])
 
 
 def get_key_cmp_func(
@@ -179,6 +179,8 @@ def entry_handle(self: Reader, key: Type[K], value: Type[V]) -> EntryHandle:
 
 
 class BlackboardValue:
+    data: bytes
+    size: int
     """A wrapper class for the value returned by `EntryHandle.get()`."""
 
     def __init__(self, data: bytes, generation_counter: ctypes.c_uint64):
@@ -187,7 +189,7 @@ class BlackboardValue:
         self.size = len(data)
         self._generation_counter = generation_counter
 
-    def decode_as(self, ct_type):
+    def decode_as(self, ct_type: Type[V]) -> V:
         """Interpret the raw bytes as a ctypes type."""
         return ct_type.from_buffer_copy(self.data)
 

@@ -20,3 +20,8 @@ module-name = "larry"
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.basedpyright]
+# The examples are scripts run from their own directory (`python examples/iox2/01_...py`),
+# so `from _launch import launch` resolves there, as it does at runtime.
+executionEnvironments = [{ root = "examples/iox2", extraPaths = ["examples/iox2"] }]

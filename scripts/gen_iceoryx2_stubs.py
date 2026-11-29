@@ -11,6 +11,8 @@ __module__ is "builtins"). This script builds a stub by:
    annotation mistakes along the way.
 3. Applying return types for native methods. These were verified at runtime
    against iceoryx2 0.10.1. Re-check them when upgrading.
+4. Mirroring the pure-Python modules as .pyi, with a few exact-text fixes
+   (MIRROR_FIXES; the generator fails if one no longer applies).
 
 Anything not covered falls back to Any.
 
@@ -53,6 +55,11 @@ BUILDERS: dict[str, str] = {
     "PortFactorySubscriber": "Subscriber",
     "PortFactoryListener": "Listener",
     "PortFactoryNotifier": "Notifier",
+    "WaitSetBuilder": "WaitSet",
+    "ServiceBuilderBlackboardCreator": "PortFactoryBlackboard",
+    "ServiceBuilderBlackboardOpener": "PortFactoryBlackboard",
+    "PortFactoryWriter": "Writer",
+    "PortFactoryReader": "Reader",
 }
 
 RETURNS: dict[str, str] = {
@@ -76,6 +83,23 @@ RETURNS: dict[str, str] = {
     "Listener.try_wait": "list[EventActivation]",
     "Listener.timed_wait": "list[EventActivation]",
     "Listener.blocking_wait": "list[EventActivation]",
+    "PortFactoryBlackboard.writer_builder": "PortFactoryWriter",
+    "PortFactoryBlackboard.reader_builder": "PortFactoryReader",
+    "FileDescriptor.non_owning_new": "FileDescriptor",
+    "WaitSet.attach_notification": "WaitSetGuard",
+    "WaitSet.attach_notification_fd": "WaitSetGuard",
+    "WaitSet.attach_deadline": "WaitSetGuard",
+    "WaitSet.attach_deadline_fd": "WaitSetGuard",
+    "WaitSet.attach_interval": "WaitSetGuard",
+    "WaitSet.wait_and_process": "tuple[list[WaitSetAttachmentId], WaitSetRunResult]",
+    "WaitSet.wait_and_process_with_timeout": "tuple[list[WaitSetAttachmentId], WaitSetRunResult]",
+    "WaitSetAttachmentId.has_event_from": "bool",
+    "WaitSetAttachmentId.has_missed_deadline": "bool",
+    "Duration.as_nanos": "int",
+    "Duration.as_micros": "int",
+    "Duration.as_millis": "int",
+    "Duration.as_secs": "int",
+    "Duration.as_secs_f64": "float",
 }
 
 # Property types: "Class.attr" (checked first) or bare attribute name (any class).
@@ -83,6 +107,8 @@ PROPERTIES: dict[str, str] = {
     "EventActivation.id": "EventId",
     "EventActivation.count": "int",
     "EventId.as_value": "int",
+    "EntryHandle.entry_id": "EventId",
+    "EntryHandleMut.entry_id": "EventId",
     "is_connected": "bool",
     "has_response": "bool",
     "has_requests": "bool",
@@ -94,16 +120,46 @@ PROPERTIES: dict[str, str] = {
 
 # --- Fixes for upstream annotations in *_extensions.py ------------------------
 
-# These take a payload *instance* (they ctypes.byref() it) but are annotated Type[T].
-TAKES_INSTANCE = {
-    "write_payload",
-    "write_request_payload",
-    "write_response_payload",
-    "send_copy",
-    "send_request_copy",
-    "send_response_copy",
-    "update_with_copy_on_entry_handle",
-    "update_with_copy_on_entry_value",
+# These take a ctypes *instance* (they ctypes.byref()/addressof() it) but are
+# annotated Type[...]. Value: the parameters concerned (None = all).
+TAKES_INSTANCE: dict[str, frozenset[str] | None] = {
+    "write_payload": None,
+    "write_request_payload": None,
+    "write_response_payload": None,
+    "send_copy": None,
+    "send_request_copy": None,
+    "send_response_copy": None,
+    "update_with_copy_on_entry_handle": None,
+    "update_with_copy_on_entry_value": None,
+    "add": None,  # blackboard key and default value
+    "entry_handle": frozenset({"key"}),
+    "entry_handle_mut": frozenset({"key"}),
+}
+
+# Blackboard keys and values may be scalar ctypes (c_uint64 keys are the book's
+# example; key_cmp handles them), not only Structures.
+CTYPE_BOUND = "ctypes.Structure | ctypes._SimpleCData[Any]"
+TYPEVAR_FIXES: dict[str, str] = {
+    "K": f'K = TypeVar("K", bound={CTYPE_BOUND})',
+    "V": f'V = TypeVar("V", bound={CTYPE_BOUND})',
+}
+
+# Exact-text fixes to the mirrored pure-Python modules: (old, new), each must match once.
+MIRROR_FIXES: dict[str, list[tuple[str, str]]] = {
+    "blackboard_extensions": [
+        ('K = TypeVar("K", bound=ctypes.Structure)', TYPEVAR_FIXES["K"]),
+        ('V = TypeVar("V", bound=ctypes.Structure)', TYPEVAR_FIXES["V"]),
+        (
+            "class BlackboardValue:",
+            "class BlackboardValue:\n    data: bytes\n    size: int",
+        ),
+        (
+            '    def decode_as(self, ct_type):\n        """Interpret the raw bytes as a ctypes type."""\n'
+            "        return ct_type.from_buffer_copy(self.data)\n\n\ndef get(",
+            '    def decode_as(self, ct_type: Type[V]) -> V:\n        """Interpret the raw bytes as a ctypes type."""\n'
+            "        return ct_type.from_buffer_copy(self.data)\n\n\ndef get(",
+        ),
+    ],
 }
 
 EXT_RETURN_FIXES: dict[str, str] = {
@@ -114,13 +170,14 @@ EXT_RETURN_FIXES: dict[str, str] = {
     "SampleMut.send": "int",
     "Publisher.send_copy": "int",
     "ActiveRequest.send_copy": "None",
+    "EntryHandleMut.update_with_copy": "None",
 }
 
 # Names an annotation may reference; anything else (e.g. upstream's undefined
 # BlackboardValue) is replaced with Any.
 KNOWN_NAMES = {n for n in dir(native) if not n.startswith("_")} | {
     "Any", "Callable", "Type", "TypeVar", "overload", "ctypes", "flatbuffers",
-    "Slice", "Flatbuffer", "bool", "int", "float", "str", "bytes", "list", "dict", "tuple", "None",
+    "Slice", "Flatbuffer", "BlackboardValue", "bool", "int", "float", "str", "bytes", "list", "dict", "tuple", "None",
 }
 
 
@@ -152,7 +209,7 @@ def parse_ext_modules() -> tuple[dict[tuple[str, str], list[ast.FunctionDef]], l
             ):
                 target = node.targets[0]
                 assert isinstance(target, ast.Name)
-                typevars.setdefault(target.id, ast.unparse(node))
+                typevars.setdefault(target.id, TYPEVAR_FIXES.get(target.id, ast.unparse(node)))
                 KNOWN_NAMES = KNOWN_NAMES | {target.id}
     return funcs, list(typevars.values())
 
@@ -180,7 +237,10 @@ def render_ext_method(
         if args:
             args[0] = ast.arg(arg="self")
         if func_name in TAKES_INSTANCE:
+            which = TAKES_INSTANCE[func_name]
             for a in args[1:]:
+                if which is not None and a.arg not in which:
+                    continue
                 ann = a.annotation
                 if isinstance(ann, ast.Subscript) and isinstance(ann.value, ast.Name) and ann.value.id == "Type":
                     a.annotation = ann.slice
@@ -276,6 +336,7 @@ def generate(out_dir: Path) -> None:
         "",
         "import flatbuffers",
         "",
+        "from .blackboard_extensions import BlackboardValue",
         "from .flatbuffer import Flatbuffer",
         "from .slice import Slice",
         "",
@@ -299,7 +360,11 @@ def generate(out_dir: Path) -> None:
     # pure-Python modules (including __init__) must be mirrored as .pyi too.
     for src in Path(native.__file__).parent.glob("*.py"):
         dst = out_dir / (src.stem + ".pyi")
-        dst.write_text(f"{header}\n# pyright: basic\n" + src.read_text())
+        text = src.read_text()
+        for old, new in MIRROR_FIXES.get(src.stem, []):
+            assert text.count(old) == 1, f"{src.name}: fix no longer applies: {old!r}"
+            text = text.replace(old, new)
+        dst.write_text(f"{header}\n# pyright: basic\n" + text)
         print(f"Wrote {dst}")
 
 
