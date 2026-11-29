@@ -191,7 +191,8 @@ def _instances(data: Table, packages: tuple[str, ...]) -> tuple[Instance, ...]:
         cls = registry[node["kind"]]
         params = _params(f"{where}.params", cls, _table(f"{where}.params", node.get("params", {})))
         wiring = _table(f"{where}.wiring", node.get("wiring", {}))
-        out.append(Instance(cls(name=name, **params), {str(k): str(v) for k, v in wiring.items()}))
+        node_ = cls(name=name, **params)  # pyright: ignore[reportCallIssue]  # every final node has `name` (AbstractNode)
+        out.append(Instance(node_, {str(k): str(v) for k, v in wiring.items()}))
     return tuple(out)
 
 

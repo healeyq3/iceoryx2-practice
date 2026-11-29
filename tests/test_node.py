@@ -23,7 +23,7 @@ def test_nodes_are_slotted_value_objects() -> None:
     brake = EmergencyBrake()
     assert brake == EmergencyBrake() and brake != EmergencyBrake(threshold_m=1.0)
     with pytest.raises(AttributeError):
-        brake.threshold_m = 1.0  # type: ignore[misc]  # frozen
+        brake.threshold_m = 1.0  # pyright: ignore[reportAttributeAccessIssue]  # frozen: the point of the test
     assert not hasattr(brake, "__dict__")  # slots: no ad-hoc attributes
 
 

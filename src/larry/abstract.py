@@ -16,8 +16,8 @@ from typing import Any
 
 
 class CheckInitMeta(abc.ABCMeta):
-    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-        instance = super().__call__(*args, **kwargs)
+    def __call__[T](cls: type[T], *args: Any, **kwargs: Any) -> T:  # typed, so instances are not Any
+        instance = super().__call__(*args, **kwargs)  # pyright: ignore[reportAny, reportMisc]
         for klass in type(instance).__mro__:
             if "__check_init__" in klass.__dict__:
                 klass.__dict__["__check_init__"](instance)
