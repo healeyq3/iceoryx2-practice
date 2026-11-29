@@ -66,9 +66,9 @@ def test_the_brake_reacts_at_the_samples_own_time() -> None:
     steps = run(config("obstacle"), 40)
     brake = next(r for r in steps if r.node == "emergency_brake" and r.outputs.brake)
     sample = brake.inputs.distance[-1]
-    assert brake.act.t == sample.header.stamp_ns
+    assert brake.act.t_ns == sample.header.stamp_ns
     bridge = next(r for r in steps if r.node == "cu_bridge" and r.inputs.brake)
-    assert bridge.act.t == brake.act.t
+    assert bridge.act.t_ns == brake.act.t_ns
 
 
 def test_battery_low_returns_to_base() -> None:

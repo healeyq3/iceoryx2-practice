@@ -7,7 +7,7 @@
 | Event     | event service S itself (the ids)        | the same event service                       |
 | Request   | request-response S, Request<Q>/Reply<R> | event S (to the server), S/reply/<client>    |
 
-Payloads are envelopes: the message plus the write time t (and for State a
+Payloads are envelopes: the message plus the write time t_ns (and for State a
 write count, for requests the client name and sequence number). Readers copy
 the message out of shared memory at once.
 
@@ -28,7 +28,6 @@ from typing import Any, Final, Literal, cast, final, override
 
 import iceoryx2 as iox2
 
-from larry.core.clock import Duration, Time
 from larry.system.graph import EventService, Graph, RequestService, Service, StateService, StreamService
 from larry.core.message import Message
 from larry.mavlink.codec import LINK_DEPTH
@@ -64,16 +63,16 @@ _ENVELOPES: dict[tuple[Kind, type[Message]], type[ctypes.Structure]] = {}
 def envelope(kind: Kind, body: type[Message]) -> type[ctypes.Structure]:
     """The payload type of a service: a header the transport needs, then the message as `body`.
 
-    Stream: t. State: t, seq (the write count; 0 = never written). Request: t, seq, client name.
-    Reply: t, seq (the request's). `type_name` is what iceoryx2 compares when a service is opened.
+    Stream: t_ns. State: t_ns, seq (the write count; 0 = never written). Request: t_ns, seq, client name.
+    Reply: t_ns, seq (the request's). `type_name` is what iceoryx2 compares when a service is opened.
     """
     key = (kind, body)
     if key not in _ENVELOPES:
         head: list[tuple[str, Any]] = {
-            "Stream": [("t", ctypes.c_int64)],
-            "State": [("t", ctypes.c_int64), ("seq", ctypes.c_uint64)],
-            "Request": [("t", ctypes.c_int64), ("seq", ctypes.c_uint64), ("client", ctypes.c_char * CLIENT_NAME_LEN)],
-            "Reply": [("t", ctypes.c_int64), ("seq", ctypes.c_uint64)],
+            "Stream": [("t_ns", ctypes.c_int64)],
+            "State": [("t_ns", ctypes.c_int64), ("seq", ctypes.c_uint64)],
+            "Request": [("t_ns", ctypes.c_int64), ("seq", ctypes.c_uint64), ("client", ctypes.c_char * CLIENT_NAME_LEN)],
+            "Reply": [("t_ns", ctypes.c_int64), ("seq", ctypes.c_uint64)],
         }[kind]
         type_name = f"larry::{kind}<{body.IDL_NAME}>"
         namespace: dict[str, object] = {"_fields_": [*head, ("body", body)], "type_name": staticmethod(lambda: type_name)}
@@ -148,9 +147,9 @@ class IoxServices:
         sn = _name(prefix, name)
         b = self.node.service_builder(sn)
         match service:
-            case StreamService(type=t):
+            case StreamService(type=msg_type):
                 self._held.append(
-                    b.publish_subscribe(envelope("Stream", t))
+                    b.publish_subscribe(envelope("Stream", msg_type))
                     .max_nodes(nodes)
                     .max_publishers(1)
                     .max_subscribers(readers)
@@ -160,8 +159,8 @@ class IoxServices:
                     .create()
                 )
                 self._event(sn, nodes)
-            case StateService(type=t):
-                slot = envelope("State", t)
+            case StateService(type=msg_type):
+                slot = envelope("State", msg_type)
                 self._held.append(
                     b.blackboard_creator(ctypes.c_uint64).max_nodes(nodes).max_readers(readers).add(_KEY, slot()).create()
                 )
@@ -237,8 +236,8 @@ class _StreamWriter[M: Message](AbstractStreamWriter[M]):
         self._pub, self._env, self._notify = pub, env, notify
 
     @override
-    def write(self, t: Time, msg: M) -> None:
-        _ = self._pub.send_copy(self._env(t, msg))
+    def write(self, t_ns: int, msg: M) -> None:
+        _ = self._pub.send_copy(self._env(t_ns, msg))
         self._notify()
 
 
@@ -257,7 +256,7 @@ class _StateReader[M: Message](AbstractStateReader[M]):
         seq = int(getattr(slot, "seq"))
         if seq == 0:
             return None
-        return Stored(_body(slot, self._type), int(getattr(slot, "t")), seq)
+        return Stored(_body(slot, self._type), int(getattr(slot, "t_ns")), seq)
 
 
 @final
@@ -271,9 +270,9 @@ class _StateWriter[M: Message](AbstractStateWriter[M]):
         self._seq = 0
 
     @override
-    def write(self, t: Time, value: M) -> None:
+    def write(self, t_ns: int, value: M) -> None:
         self._seq += 1
-        self._entry.update_with_copy(self._env(t, self._seq, value))
+        self._entry.update_with_copy(self._env(t_ns, self._seq, value))
         self._notify()
 
 
@@ -301,7 +300,7 @@ class _EventWriter(AbstractEventWriter):
         self._notifier = notifier
 
     @override
-    def write(self, t: Time, ids: frozenset[int]) -> None:
+    def write(self, t_ns: int, ids: frozenset[int]) -> None:
         for i in sorted(ids):
             _ = self._notifier.notify_with_custom_event_id(iox2.EventId.new(i))
 
@@ -335,15 +334,15 @@ class _Server[Q: Message, R: Message](AbstractServer[Q, R]):
         return tuple(sorted(got, key=lambda r: r.id))
 
     @override
-    def reply(self, t: Time, to: RequestId, response: R) -> None:
+    def reply(self, t_ns: int, to: RequestId, response: R) -> None:
         req = self._active.pop(to)
-        req.send_copy(self._rep(t, to.seq, response))
+        req.send_copy(self._rep(t_ns, to.seq, response))
         self._notify_client(to.client)
 
 
 @final
 class _Client[Q: Message, R: Message](AbstractClient[Q, R]):
-    """An iceoryx2 client. It keeps a pending-response handle per request until the reply arrives."""
+    """An iceoryx2 client. It keeps a pending-response handle per request until the reply arrives_ns."""
 
     __slots__ = ("_client", "_req", "_rep", "_r", "_name", "_notify", "_pending")
 
@@ -360,8 +359,8 @@ class _Client[Q: Message, R: Message](AbstractClient[Q, R]):
         self._pending: list[iox2.PendingResponse] = []
 
     @override
-    def send(self, t: Time, seq: int, request: Q) -> None:
-        self._pending.append(self._client.send_copy(self._req(t, seq, self._name, request)))
+    def send(self, t_ns: int, seq: int, request: Q) -> None:
+        self._pending.append(self._client.send_copy(self._req(t_ns, seq, self._name, request)))
         self._notify()
 
     @override
@@ -531,12 +530,12 @@ class IoxWaiter(AbstractWaiter):
         self._fd_guards = {name: self._ws.attach_notification_fd(fd) for name, fd in self._fds.items()}
 
     @override
-    def wait(self, timeout: Duration | None) -> frozenset[str]:
-        """Block until a listener fires, the timeout passes (None: no timeout), or shutdown; return the notified services."""
-        if timeout is None:
+    def wait(self, timeout_ns: int | None) -> frozenset[str]:
+        """Block until a listener fires, `timeout_ns` passes (None: no timeout), or shutdown; return the notified services."""
+        if timeout_ns is None:
             fired, _ = self._ws.wait_and_process()
         else:
-            fired, _ = self._ws.wait_and_process_with_timeout(iox2.Duration.from_nanos(max(timeout, 0)))
+            fired, _ = self._ws.wait_and_process_with_timeout(iox2.Duration.from_nanos(max(timeout_ns, 0)))
         notified: set[str] = set()
         for attachment in fired:
             for service, guard in self._guards.items():

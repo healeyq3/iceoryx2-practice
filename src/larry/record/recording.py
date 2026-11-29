@@ -1,7 +1,7 @@
 """Recording (R-N-05): every step of one node, as it ran, in a JSON-lines file.
 
     line 1:  {"node": NAME, "config": {...resolved config...}, "config_hash": H, "schema_hashes": {...}}
-    line k:  {"act": {"t": .., "causes": [..]}, "inputs": {port: ..}, "outputs": {port: ..}}
+    line k:  {"act": {"t_ns": .., "causes": [..]}, "inputs": {port: ..}, "outputs": {port: ..}}
 
 One node per process, so each process records its own node: no recorder
 process, no gathering of data across processes. A step record has exactly
@@ -9,7 +9,7 @@ what the step function saw (inputs, activation) and produced (outputs), so
 replay (larry.record.replay) is the step function applied to the record.
 
 Values are encoded by the port spec (larry.core.ports), not by tags: a message is
-the hex of its bytes (iceoryx2's own layout), a Latest is [value, t,
+the hex of its bytes (iceoryx2's own layout), a Latest is [value, t_ns,
 changed], an Event set is a sorted list of ids, a request is
 [client, seq, message]. Bytes are only meaningful with the layout they were
 written with: the header holds every message type's schema hash
@@ -71,7 +71,7 @@ def encode_value(spec: InSpec | OutSpec, value: object) -> Json:
             return [_msg(m) for m in cast(tuple[Message, ...], value)]
         case StateIn():
             v = cast(Latest[Message], value)
-            return [None if v.value is None else _msg(v.value), v.t, v.changed]
+            return [None if v.value is None else _msg(v.value), v.t_ns, v.changed]
         case StateOut():
             return None if value is None else _msg(cast(Message, value))
         case EventIn() | EventOut():
@@ -92,8 +92,8 @@ def decode_value(spec: InSpec | OutSpec, j: Json) -> object:
         case StreamIn() | StreamOut():
             return tuple(_unmsg(spec.type, m) for m in j)
         case StateIn():
-            value, t, changed = j
-            return Latest(None if value is None else _unmsg(spec.type, value), t, bool(changed))
+            value, t_ns, changed = j
+            return Latest(None if value is None else _unmsg(spec.type, value), t_ns, bool(changed))
         case StateOut():
             return None if j is None else _unmsg(spec.type, j)
         case EventIn() | EventOut():

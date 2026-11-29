@@ -17,7 +17,7 @@ from typing import IO
 def launch(script: str, roles: list[tuple[str, float]], run_s: float, stop_first: dict[str, float] | None = None) -> None:
     """Start `roles` (name, start delay) of `script`; stop roles in `stop_first` early (name -> time)."""
     run_id = f"{os.getpid()}"
-    t0 = time.monotonic()
+    t0_s = time.monotonic()
     procs: dict[str, subprocess.Popen[str]] = {}
     lock = threading.Lock()
 
@@ -26,14 +26,14 @@ def launch(script: str, roles: list[tuple[str, float]], run_s: float, stop_first
         out: IO[str] = p.stdout  # typeshed says IO[Any]; text=True makes it str
         for line in out:
             with lock:
-                print(f"{time.monotonic() - t0:6.3f}s  {name:9s} {line.rstrip()}", flush=True)
+                print(f"{time.monotonic() - t0_s:6.3f}s  {name:9s} {line.rstrip()}", flush=True)
 
     threads: list[threading.Thread] = []
     pending = sorted(roles, key=lambda r: r[1])
     stops = sorted((stop_first or {}).items(), key=lambda s: s[1])
-    while time.monotonic() - t0 < run_s:
-        now = time.monotonic() - t0
-        while pending and pending[0][1] <= now:
+    while time.monotonic() - t0_s < run_s:
+        now_s = time.monotonic() - t0_s
+        while pending and pending[0][1] <= now_s:
             name, _ = pending.pop(0)
             p = subprocess.Popen(
                 [sys.executable, "-u", script, name, run_id],
@@ -43,10 +43,10 @@ def launch(script: str, roles: list[tuple[str, float]], run_s: float, stop_first
             th = threading.Thread(target=pump, args=(name, p), daemon=True)
             th.start()
             threads.append(th)
-        while stops and stops[0][1] <= now:
+        while stops and stops[0][1] <= now_s:
             name, _ = stops.pop(0)
             with lock:
-                print(f"{now:6.3f}s  launcher  stopping {name} (SIGKILL: no clean shutdown)", flush=True)
+                print(f"{now_s:6.3f}s  launcher  stopping {name} (SIGKILL: no clean shutdown)", flush=True)
             procs[name].send_signal(signal.SIGKILL)
         time.sleep(0.005)
     for p in procs.values():

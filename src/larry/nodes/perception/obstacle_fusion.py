@@ -15,7 +15,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Annotated, Final, final, override
 
-from larry.core.clock import Duration, Time, seconds
+from larry.core.clock import ns_from_s
 from larry.messages import Distance, Header, Obstacle
 from larry.core.node import AbstractNode
 from larry.core.ports import StateOut, StreamIn
@@ -28,22 +28,22 @@ LIDAR: Final = 2
 """Bit in `Obstacle.sources`."""
 
 
-def fuse(readings: list[tuple[int, Distance | None]], t: Time, max_age: Duration) -> Obstacle:
-    """The obstacle picture at t from the latest reading of each source.
+def fuse(readings: list[tuple[int, Distance | None]], t_ns: int, max_age_ns: int) -> Obstacle:
+    """The obstacle picture at t_ns from the latest reading of each source.
 
     Args:
         readings: (source bit, latest sample or None) per source.
-        t: the time of the picture.
-        max_age: a sample older than this at t is not used.
+        t_ns: the time of the picture.
+        max_age_ns: a sample older than this at t_ns is not used.
 
     Returns:
         The nearest fresh distance (inf passes through), stamped with the
         oldest sample used, and the bits of the sources used. With no fresh
-        sample: NaN, stamped t, sources 0.
+        sample: NaN, stamped t_ns, sources 0.
     """
-    fresh = [(bit, d) for bit, d in readings if d is not None and t - d.header.stamp_ns <= max_age]
+    fresh = [(bit, d) for bit, d in readings if d is not None and t_ns - d.header.stamp_ns <= max_age_ns]
     if not fresh:
-        return Obstacle(Header(t), math.nan, 0)
+        return Obstacle(Header(t_ns), math.nan, 0)
     return Obstacle(
         Header(min(d.header.stamp_ns for _, d in fresh)),
         min(d.distance_m for _, d in fresh),
@@ -89,7 +89,7 @@ class ObstacleFusion(AbstractNode[Params, Inputs, Outputs]):
 
     @override
     def triggers(self) -> Triggers:
-        age = seconds(self.params.max_age_s)
+        age = ns_from_s(self.params.max_age_s)
         return (OnWrite("ultrasonic"), OnWrite("lidar"), Deadline("ultrasonic", age), Deadline("lidar", age))
 
     @override
@@ -98,7 +98,7 @@ class ObstacleFusion(AbstractNode[Params, Inputs, Outputs]):
             self.ultrasonic = inputs.ultrasonic[-1]
         if inputs.lidar:
             self.lidar = inputs.lidar[-1]
-        # No picture at t0, even if a sample arrives at t0: the next sample or deadline writes the first one.
+        # No picture at t0_ns, even if a sample arrives_ns at t0_ns: the next sample or deadline writes the first one.
         if act.started:
             return Outputs()
-        return Outputs(fuse([(ULTRASONIC, self.ultrasonic), (LIDAR, self.lidar)], act.t, seconds(self.params.max_age_s)))
+        return Outputs(fuse([(ULTRASONIC, self.ultrasonic), (LIDAR, self.lidar)], act.t_ns, ns_from_s(self.params.max_age_s)))

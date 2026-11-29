@@ -10,7 +10,6 @@ One MAVLink frame per frame message. A UDP datagram may hold several frames
 
 from dataclasses import dataclass
 
-from larry.core.clock import Time
 from larry.mavlink import dialect
 from larry.messages import Header, MavlinkFrame
 
@@ -52,11 +51,11 @@ def decode(data: bytes) -> MavMessage | None:
         return None
 
 
-def to_frame(data: bytes, t: Time) -> MavlinkFrame:
-    """Wrap frame bytes in a MavlinkFrame message stamped t. Raises ValueError above MAX_FRAME bytes."""
+def to_frame(data: bytes, t_ns: int) -> MavlinkFrame:
+    """Wrap frame bytes in a MavlinkFrame message stamped t_ns. Raises ValueError above MAX_FRAME bytes."""
     if len(data) > MAX_FRAME:
         raise ValueError(f"MAVLink frame of {len(data)} bytes exceeds {MAX_FRAME}")
-    return MavlinkFrame(Header(t), len(data), tuple(data))
+    return MavlinkFrame(Header(t_ns), len(data), tuple(data))
 
 
 def frame_bytes(frame: MavlinkFrame) -> bytes:
@@ -96,9 +95,9 @@ def split_frames(data: bytes) -> list[bytes]:
     return frames
 
 
-def pack(msgs: list[MavMessage], src: Endpoint, seq: int, t: Time) -> tuple[int, tuple[MavlinkFrame, ...]]:
+def pack(msgs: list[MavMessage], src: Endpoint, seq: int, t_ns: int) -> tuple[int, tuple[MavlinkFrame, ...]]:
     """Encode messages with consecutive sequence numbers; returns (next seq, frames)."""
-    frames = tuple(to_frame(encode(m, src, seq + i), t) for i, m in enumerate(msgs))
+    frames = tuple(to_frame(encode(m, src, seq + i), t_ns) for i, m in enumerate(msgs))
     return (seq + len(msgs)) % 256, frames
 
 
@@ -110,12 +109,12 @@ def unpack(frames: tuple[MavlinkFrame, ...]) -> list[MavMessage]:
 # --- time ------------------------------------------------------------------------
 
 
-def to_ms(stamp_ns: Time) -> int:
+def to_ms(stamp_ns: int) -> int:
     """A stamp (ns) as MAVLink `time_boot_ms`: truncated to ms, wrapped to uint32."""
     return (stamp_ns // NS_PER_MS) % MS_WRAP
 
 
-def from_ms(ms: int, near_ns: Time) -> Time:
+def from_ms(ms: int, near_ns: int) -> int:
     """The stamp (ns) whose time_boot_ms is `ms` and that is closest to `near_ns`.
 
     Undoes the uint32 wrap, assuming the stamp is within ~24 days of `near_ns`.

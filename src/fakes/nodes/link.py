@@ -1,7 +1,7 @@
 """Link model: one direction of a MAVLink link, between two computers (sim only).
 
 On the vehicle a link is UDP; in sim, this node stands in for it. A frame
-written to `tx` at t arrives on `rx` at t + latency + jitter, unless it is
+written to `tx` at t_ns arrives_ns on `rx` at t_ns + latency + jitter, unless it is
 lost. Latency, jitter and loss are physical properties of the link (config
 values), and the draws are seeded (fakes.noise), so a sim run is
 reproducible. Jitter can reorder frames, as UDP can.
@@ -12,7 +12,7 @@ Triggers: each frame written (OnWrite tx), and WakeAt for the next delivery.
 from dataclasses import dataclass, field
 from typing import Annotated, Final, final, override
 
-from larry.core.clock import Time, seconds
+from larry.core.clock import ns_from_s
 from larry.messages import MavlinkFrame
 from larry.core.node import AbstractNode
 from larry.core.ports import StreamIn, StreamOut, WakeAt
@@ -38,7 +38,7 @@ class Inputs:
 class Outputs:
     rx: Annotated[tuple[MavlinkFrame, ...], StreamOut(MavlinkFrame)] = ()
     """Frames that arrive now, in order of arrival."""
-    wake: Annotated[Time | None, WakeAt()] = None
+    wake_ns: Annotated[int | None, WakeAt()] = None
     """The next arrival. None: nothing in flight."""
 
 
@@ -47,7 +47,7 @@ class Outputs:
 class InFlight:
     """A frame on the link, not yet delivered."""
 
-    arrives: Time
+    arrives_ns: int
     n: int  # order of sending: ties keep it
     frame: MavlinkFrame
 
@@ -92,14 +92,14 @@ class Link(AbstractNode[Params, Inputs, Outputs]):
     @override
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
         for frame in inputs.tx:
-            # One generator per frame: the draws depend on (t, frame count) only, so a run replays exactly.
-            r = rng(self.params.seed, LINK_NOISE, act.t, self.sent)
+            # One generator per frame: the draws depend on (t_ns, frame count) only, so a run replays exactly.
+            r = rng(self.params.seed, LINK_NOISE, act.t_ns, self.sent)
             lost = r.random() < self.params.loss
-            delay = seconds(self.params.latency_s + self.params.jitter_s * r.random())
+            delay_ns = ns_from_s(self.params.latency_s + self.params.jitter_s * r.random())
             if not lost:
-                self.flying.append(InFlight(act.t + delay, self.sent, frame))
+                self.flying.append(InFlight(act.t_ns + delay_ns, self.sent, frame))
             self.sent += 1
-        self.flying.sort(key=lambda f: (f.arrives, f.n))
-        arrived = tuple(f.frame for f in self.flying if f.arrives <= act.t)
-        self.flying = [f for f in self.flying if f.arrives > act.t]
-        return Outputs(arrived, self.flying[0].arrives if self.flying else None)
+        self.flying.sort(key=lambda f: (f.arrives_ns, f.n))
+        arrived = tuple(f.frame for f in self.flying if f.arrives_ns <= act.t_ns)
+        self.flying = [f for f in self.flying if f.arrives_ns > act.t_ns]
+        return Outputs(arrived, self.flying[0].arrives_ns if self.flying else None)

@@ -37,12 +37,12 @@ from larry.core.triggers import START, Activation, Cause, Missed, Tick, Wrote
 S = NS_PER_S
 
 
-def act(t: float, *causes: Cause) -> Activation:
-    return Activation(round(t * S), frozenset(causes))
+def act(t_ns: float, *causes: Cause) -> Activation:
+    return Activation(round(t_ns * S), frozenset(causes))
 
 
-def latest[M: Message](value: M | None, t: float = 0.0) -> Latest[M]:
-    return Latest(value, None if value is None else round(t * S), value is not None)
+def latest[M: Message](value: M | None, t_ns: float = 0.0) -> Latest[M]:
+    return Latest(value, None if value is None else round(t_ns * S), value is not None)
 
 
 # --- emergency brake ---------------------------------------------------------------------------
@@ -146,10 +146,10 @@ def test_link_delays_drops_and_is_reproducible() -> None:
     def deliver() -> tuple[int, list[int]]:
         link = Link(params=LinkParams(latency_s=0.1, jitter_s=0.05, loss=0.5, seed=3))  # a fresh link per run
         out = link.step(LinkIn(frames), act(0, START, Wrote("tx")))
-        assert out.rx == () and out.wake is not None and out.wake >= round(0.1 * S)
+        assert out.rx == () and out.wake_ns is not None and out.wake_ns >= round(0.1 * S)
         got: list[int] = []
-        while out.wake is not None:
-            out = link.step(LinkIn(()), act(out.wake / S))
+        while out.wake_ns is not None:
+            out = link.step(LinkIn(()), act(out.wake_ns / S))
             got += [f.data[0] for f in out.rx]
         return len(got), got
 

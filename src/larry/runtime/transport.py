@@ -5,7 +5,7 @@ Nodes never do. Implementations: larry.runtime.transports.memory (tests, in-proc
 sim) and larry.runtime.transports.iox (iceoryx2).
 
 Every endpoint is for one port of one node. Writers stamp each write with the
-step's time t. After a write, a writer notifies the service's readers (a
+step's time t_ns. After a write, a writer notifies the service's readers (a
 no-op where nobody waits, as in sim).
 
 Endpoints return owned copies: nothing depends on transport buffer lifetimes.
@@ -16,7 +16,6 @@ from dataclasses import dataclass
 from typing import final
 
 from larry.core.abstract import Module
-from larry.core.clock import Duration, Time
 from larry.core.message import Message
 from larry.core.ports import Incoming, RequestId, Response
 
@@ -39,8 +38,8 @@ class AbstractStreamWriter[M: Message](Module, abc.ABC):
     __slots__ = ()
 
     @abc.abstractmethod
-    def write(self, t: Time, msg: M) -> None:
-        """Send one message, stamped t, and notify the readers."""
+    def write(self, t_ns: int, msg: M) -> None:
+        """Send one message, stamped t_ns, and notify the readers."""
 
 
 @final
@@ -49,7 +48,7 @@ class Stored[M: Message]:
     """A State value as stored: the value, its write time, and the write count (1, 2, ...)."""
 
     value: M
-    t: Time
+    t_ns: int
     seq: int
 
 
@@ -69,8 +68,8 @@ class AbstractStateWriter[M: Message](Module, abc.ABC):
     __slots__ = ()
 
     @abc.abstractmethod
-    def write(self, t: Time, value: M) -> None:
-        """Replace the stored value (stamped t, write count + 1) and notify the readers."""
+    def write(self, t_ns: int, value: M) -> None:
+        """Replace the stored value (stamped t_ns, write count + 1) and notify the readers."""
 
 
 class AbstractEventReader(Module, abc.ABC):
@@ -89,8 +88,8 @@ class AbstractEventWriter(Module, abc.ABC):
     __slots__ = ()
 
     @abc.abstractmethod
-    def write(self, t: Time, ids: frozenset[int]) -> None:
-        """Signal each id. `t` is the step time; events carry no stamp, so implementations may ignore it."""
+    def write(self, t_ns: int, ids: frozenset[int]) -> None:
+        """Signal each id. `t_ns` is the step time; events carry no stamp, so implementations may ignore it."""
 
 
 class AbstractServer[Q: Message, R: Message](Module, abc.ABC):
@@ -103,7 +102,7 @@ class AbstractServer[Q: Message, R: Message](Module, abc.ABC):
         """The requests received since the last take, sorted by id."""
 
     @abc.abstractmethod
-    def reply(self, t: Time, to: RequestId, response: R) -> None:
+    def reply(self, t_ns: int, to: RequestId, response: R) -> None:
         """Answer a request from the latest take. Each request is answered exactly once."""
 
 
@@ -113,8 +112,8 @@ class AbstractClient[Q: Message, R: Message](Module, abc.ABC):
     __slots__ = ()
 
     @abc.abstractmethod
-    def send(self, t: Time, seq: int, request: Q) -> None:
-        """Send one request, stamped t. `seq` is the node's own number; the reply carries it back."""
+    def send(self, t_ns: int, seq: int, request: Q) -> None:
+        """Send one request, stamped t_ns. `seq` is the node's own number; the reply carries it back."""
 
     @abc.abstractmethod
     def take(self) -> tuple[Response[R], ...]:
@@ -166,5 +165,5 @@ class AbstractWaiter(Module, abc.ABC):
     __slots__ = ()
 
     @abc.abstractmethod
-    def wait(self, timeout: Duration | None) -> frozenset[str]:
-        """Block; return the watched services that were notified (empty: timeout or shutdown)."""
+    def wait(self, timeout_ns: int | None) -> frozenset[str]:
+        """Block up to `timeout_ns` (None: no limit); return the watched services that were notified (empty: timeout or shutdown)."""

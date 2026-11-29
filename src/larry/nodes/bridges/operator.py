@@ -21,7 +21,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Annotated, final, override
 
-from larry.core.clock import seconds
+from larry.core.clock import ns_from_s
 from larry.mavlink import dialect
 from larry.mavlink.codec import LINK_DEPTH, MISSION_UNIT, MavMessage, pack, unpack
 from larry.mavlink.reliable import Replies
@@ -122,14 +122,14 @@ class OperatorBridge(AbstractNode[Params, Inputs, Outputs]):
         return (
             OnWrite("uplink"),
             OnWrite("verdicts"),
-            Deadline("uplink", seconds(self.params.link_timeout_s)),
-            Every(seconds(self.params.heartbeat_s), "heartbeat"),
-            Every(seconds(self.params.telemetry_s), "telemetry"),
+            Deadline("uplink", ns_from_s(self.params.link_timeout_s)),
+            Every(ns_from_s(self.params.heartbeat_s), "heartbeat"),
+            Every(ns_from_s(self.params.telemetry_s), "telemetry"),
         )
 
     @override
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
-        t = act.t
+        t_ns = act.t_ns
         connected = self.connected
         send: list[MavMessage] = []
         # Verdicts: the mission's replies to requests this bridge sent earlier in this instant (an earlier wave).
@@ -143,7 +143,7 @@ class OperatorBridge(AbstractNode[Params, Inputs, Outputs]):
             if isinstance(m, Heartbeat):
                 connected = True
             elif isinstance(m, CommandLong):
-                cmd = operator_from_mavlink(m, t)
+                cmd = operator_from_mavlink(m, t_ns)
                 if cmd is None:
                     send.append(ack(m, dialect.MAV_RESULT_UNSUPPORTED))
                     continue
@@ -160,20 +160,20 @@ class OperatorBridge(AbstractNode[Params, Inputs, Outputs]):
         if act.ticked("telemetry"):
             if (v := inputs.vehicle_state.value) is not None:
                 send.append(state_to_mavlink(v))
-            send.append(self.status(inputs.mission.value, inputs.obstacle.value, self.last_answered, t))
+            send.append(self.status(inputs.mission.value, inputs.obstacle.value, self.last_answered, t_ns))
 
-        self.seq, frames = pack(send, MISSION_UNIT, self.seq, t)
-        link = LinkStatus(Header(t), connected) if connected is not None and connected != self.connected else None
+        self.seq, frames = pack(send, MISSION_UNIT, self.seq, t_ns)
+        link = LinkStatus(Header(t_ns), connected) if connected is not None and connected != self.connected else None
         self.connected = connected
         return Outputs(frames, tuple(requests), link)
 
-    def status(self, mission: Mission | None, obstacle: Obstacle | None, last_answered: int, t: int) -> MavMessage:
-        """The LARRY_STATUS telemetry message at t. No mission yet: phase UNKNOWN. No obstacle picture: NaN."""
+    def status(self, mission: Mission | None, obstacle: Obstacle | None, last_answered: int, t_ns: int) -> MavMessage:
+        """The LARRY_STATUS telemetry message at t_ns. No mission yet: phase UNKNOWN. No obstacle picture: NaN."""
         obstacle_m = obstacle.distance_m if obstacle is not None else math.nan
         if mission is None:
-            return larry_status(t, phase=dialect.LARRY_PHASE_UNKNOWN, health=0, last_command_id=last_answered, obstacle_m=obstacle_m)
+            return larry_status(t_ns, phase=dialect.LARRY_PHASE_UNKNOWN, health=0, last_command_id=last_answered, obstacle_m=obstacle_m)
         return larry_status(
-            t,
+            t_ns,
             phase=PHASES[Phase(mission.phase)],
             health=health_to_mavlink(mission.health),
             last_command_id=last_answered,

@@ -1,7 +1,7 @@
 """Commands with an ID, acknowledgement, and retry (about-larry.md R-I-02). Pure state.
 
-Sender: `Outbox`. `submit` gives a command the next ID. `due(t)` returns the
-COMMAND_LONGs to send at time t: new commands at once, then every `retry_s`
+Sender: `Outbox`. `submit` gives a command the next ID. `due(t_ns)` returns the
+COMMAND_LONGs to send at time t_ns: new commands at once, then every `retry_s`
 until `acked`. There is no retry limit: the requirement is "retry until
 acknowledged". `confirmation` counts retransmissions (MAVLink convention).
 
@@ -22,7 +22,6 @@ bridge detects it with a Deadline trigger on its link input.
 
 from dataclasses import dataclass, replace
 
-from larry.core.clock import Duration, Time
 from larry.mavlink.codec import Endpoint
 from larry.mavlink import dialect
 from larry.mavlink.translate import CommandAck, CommandLong, Params, ack_to, command_id, command_long, sender
@@ -38,7 +37,7 @@ class Pending:
     command_id: int
     command: int  # MAV_CMD
     params: Params
-    due: Time
+    due_ns: int
     """When to send it next: the submit time, then the last send + retry."""
     sent: int = 0  # transmissions so far
 
@@ -52,20 +51,20 @@ class Outbox:
     next_id: int = 1
     """The ID of the next submitted command, in 1 .. ID_LIMIT - 1 (it wraps)."""
 
-    def submit(self, command: int, params: Params, t: Time) -> tuple["Outbox", int]:
-        """Queue a command (MAV_CMD `command`) to send at t. Returns the new outbox and the command's ID."""
+    def submit(self, command: int, params: Params, t_ns: int) -> tuple["Outbox", int]:
+        """Queue a command (MAV_CMD `command`) to send at t_ns. Returns the new outbox and the command's ID."""
         cid = self.next_id
         nxt = cid % (ID_LIMIT - 1) + 1  # 1 .. ID_LIMIT-1; 0 means "none"
-        return Outbox((*self.pending, Pending(cid, command, params, t)), nxt), cid
+        return Outbox((*self.pending, Pending(cid, command, params, t_ns)), nxt), cid
 
-    def due(self, t: Time, retry: Duration, target: Endpoint) -> tuple["Outbox", list[CommandLong]]:
-        """The COMMAND_LONGs to send to `target` at t; each sent command is due again at t + retry."""
+    def due(self, t_ns: int, retry_ns: int, target: Endpoint) -> tuple["Outbox", list[CommandLong]]:
+        """The COMMAND_LONGs to send to `target` at t_ns; each sent command is due again at t_ns + retry_ns."""
         out: list[CommandLong] = []
         pending: list[Pending] = []
         for p in self.pending:
-            if p.due <= t:
+            if p.due_ns <= t_ns:
                 out.append(command_long(p.command, p.command_id, p.params, p.sent, target))
-                p = replace(p, due=t + retry, sent=p.sent + 1)
+                p = replace(p, due_ns=t_ns + retry_ns, sent=p.sent + 1)
             pending.append(p)
         return replace(self, pending=tuple(pending)), out
 

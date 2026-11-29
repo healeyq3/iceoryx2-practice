@@ -23,7 +23,7 @@ side and a toy controller.
 from dataclasses import dataclass, field
 from typing import Annotated, Final, final, override
 
-from larry.core.clock import Time, seconds
+from larry.core.clock import ns_from_s
 from larry.nodes.guidance.geometry import Vec, clamp_norm, distance, norm, vec
 from larry.mavlink import dialect
 from larry.mavlink.codec import CONTROL_UNIT, LINK_DEPTH, MavMessage, pack, unpack
@@ -124,16 +124,16 @@ class FakeControlUnit(AbstractNode[Params, Inputs, Outputs]):
     def triggers(self) -> Triggers:
         return (
             OnWrite("uplink"),
-            Every(seconds(self.params.control_s), "control"),
-            Every(seconds(self.params.heartbeat_s), "heartbeat"),
-            Deadline("uplink", seconds(self.params.heartbeat_timeout_s)),
+            Every(ns_from_s(self.params.control_s), "control"),
+            Every(ns_from_s(self.params.heartbeat_s), "heartbeat"),
+            Deadline("uplink", ns_from_s(self.params.heartbeat_timeout_s)),
         )
 
     @override
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
-        t, truth = act.t, inputs.truth.value
+        t_ns, truth = act.t_ns, inputs.truth.value
         position = vec(truth.position) if truth is not None else None
-        send = self.receive(inputs.uplink, t, position)
+        send = self.receive(inputs.uplink, t_ns, position)
         if act.missed("uplink") and self.heard_mu:
             self.stopped = True
         # A maneuver that came before the first truth has no origin yet: start it here.
@@ -142,18 +142,18 @@ class FakeControlUnit(AbstractNode[Params, Inputs, Outputs]):
 
         actuation: tuple[Actuation, ...] = ()
         if act.ticked("control") and truth is not None:
-            actuation = (Actuation(Header(t), self.control(truth)),)
+            actuation = (Actuation(Header(t_ns), self.control(truth)),)
             send.append(state_to_mavlink(self.estimate(truth)))
-            send.append(cu_status_to_mavlink(ControlUnitStatus(Header(t), self.executed(), self.done(truth))))
+            send.append(cu_status_to_mavlink(ControlUnitStatus(Header(t_ns), self.executed(), self.done(truth))))
         if act.ticked("heartbeat") or act.started:
             send.append(heartbeat(dialect.MAV_TYPE_GROUND_ROVER))
-        self.seq, frames = pack(send, CONTROL_UNIT, self.seq, t)
+        self.seq, frames = pack(send, CONTROL_UNIT, self.seq, t_ns)
         return Outputs(frames, actuation)
 
-    def receive(self, frames: tuple[MavlinkFrame, ...], t: Time, position: Vec | None) -> list[MavMessage]:
+    def receive(self, frames: tuple[MavlinkFrame, ...], t_ns: int, position: Vec | None) -> list[MavMessage]:
         """Apply the uplink frames. Returns the acks to send.
 
-        `position` is the true position at t: a new maneuver starts there.
+        `position` is the true position at t_ns: a new maneuver starts there.
         Every copy of a known command is acked; an unknown command gets UNSUPPORTED.
         """
         send: list[MavMessage] = []
@@ -161,10 +161,10 @@ class FakeControlUnit(AbstractNode[Params, Inputs, Outputs]):
             if isinstance(m, Heartbeat):
                 self.heard_mu = True
             elif isinstance(m, PositionTarget):
-                if (g := guidance_from_mavlink(m, t)) is not None and self.requested is Maneuver.FOLLOW_GUIDANCE:
+                if (g := guidance_from_mavlink(m, t_ns)) is not None and self.requested is Maneuver.FOLLOW_GUIDANCE:
                     self.setpoint = vec(g.velocity)
             elif isinstance(m, CommandLong):
-                brake, request = brake_from_mavlink(m, t), maneuver_from_mavlink(m, t)
+                brake, request = brake_from_mavlink(m, t_ns), maneuver_from_mavlink(m, t_ns)
                 if brake is None and request is None:
                     send.append(ack(m, dialect.MAV_RESULT_UNSUPPORTED))
                     continue

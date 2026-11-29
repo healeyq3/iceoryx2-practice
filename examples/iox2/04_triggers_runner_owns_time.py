@@ -73,10 +73,10 @@ def waitset_owns_time(run_id: str) -> None:
     node = iox2.NodeBuilder.new().signal_handling_mode(iox2.SignalHandlingMode.Disabled).create(iox2.ServiceType.Ipc)
     ws, listener, changed, _fd, stop, requested = make_waitset(node, run_id)
     tick = ws.attach_interval(iox2.Duration.from_nanos(PERIOD_NS))
-    t0 = time.monotonic_ns()
+    t0_ns = time.monotonic_ns()
     while not requested():
         fired, _ = ws.wait_and_process()
-        now = (time.monotonic_ns() - t0) / 1e9
+        now_s = (time.monotonic_ns() - t0_ns) / 1e9
         why: list[str] = []
         if any(a.has_event_from(changed) for a in fired):
             _ = listener.try_wait()
@@ -84,29 +84,29 @@ def waitset_owns_time(run_id: str) -> None:
         if any(a.has_event_from(tick) for a in fired):
             why.append("period")  # but which period? the WaitSet does not say; t = "now"
         if any(a.has_event_from(stop) for a in fired) or requested():
-            print(f"t~{now:.3f}  shutdown")
+            print(f"t~{now_s:.3f} s  shutdown")
             break
-        print(f"t~{now:.3f}  replan ({', '.join(why)})")
+        print(f"t~{now_s:.3f} s  replan ({', '.join(why)})")
 
 
 def runner_owns_time(run_id: str) -> None:
     node = iox2.NodeBuilder.new().signal_handling_mode(iox2.SignalHandlingMode.Disabled).create(iox2.ServiceType.Ipc)
     ws, listener, changed, _fd, stop, requested = make_waitset(node, run_id)
-    clock = time.monotonic_ns  # injected; a sim runner would pass a ManualClock and skip the WaitSet
-    t0 = clock()
-    next_tick = t0 + PERIOD_NS  # our schedule: t0 + k*period, no drift, k is known
+    clock_ns = time.monotonic_ns  # injected; a sim runner would pass a ManualClock and skip the WaitSet
+    t0_ns = clock_ns()
+    next_tick_ns = t0_ns + PERIOD_NS  # our schedule: t0_ns + k * PERIOD_NS, no drift, k is known
     while not requested():
-        timeout = max(next_tick - clock(), 0)
-        fired, _ = ws.wait_and_process_with_timeout(iox2.Duration.from_nanos(timeout))
+        timeout_ns = max(next_tick_ns - clock_ns(), 0)
+        fired, _ = ws.wait_and_process_with_timeout(iox2.Duration.from_nanos(timeout_ns))
         if any(a.has_event_from(stop) for a in fired) or requested():
-            print(f"t={(clock() - t0) / 1e9:.3f}  shutdown")
+            print(f"t={(clock_ns() - t0_ns) / 1e9:.3f} s  shutdown")
             break
         if any(a.has_event_from(changed) for a in fired):
             _ = listener.try_wait()
-            print(f"t={(clock() - t0) / 1e9:.3f}  replan (phase changed)   t = arrival time")
-        if clock() >= next_tick:
-            print(f"t={(next_tick - t0) / 1e9:.3f}  replan (period)          t = scheduled time")
-            next_tick += PERIOD_NS
+            print(f"t={(clock_ns() - t0_ns) / 1e9:.3f} s  replan (phase changed)   t = arrival time")
+        if clock_ns() >= next_tick_ns:
+            print(f"t={(next_tick_ns - t0_ns) / 1e9:.3f} s  replan (period)          t = scheduled time")
+            next_tick_ns += PERIOD_NS
 
 
 if __name__ == "__main__":

@@ -8,9 +8,9 @@ def test_shutdown_wakes_monotonic_sleep() -> None:
     shutdown = Shutdown()
     clock = MonotonicClock(shutdown)
     threading.Timer(0.05, shutdown.request).start()
-    t0 = time.monotonic()
-    clock.sleep_until(clock.now() + 5 * NS_PER_S)
-    assert time.monotonic() - t0 < 1.0
+    t0_ns = time.monotonic()
+    clock.sleep_until(clock.now_ns() + 5 * NS_PER_S)
+    assert time.monotonic() - t0_ns < 1.0
     assert shutdown.requested
 
 

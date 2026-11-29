@@ -8,6 +8,8 @@ late by a leeway that grows with the timeout (measured on iceoryx2's WaitSet,
 `THREAD_LATENCY_QOS_POLICY` at tier 0 (the lowest-latency tier) bounds the
 leeway at about 1.1 ms (measured: median 1.05 ms, max 1.11 ms for 10 to 100 ms
 waits). It has no numeric parameters: the tier is the OS's own scale.
+The leeway depends on the power state: on battery, macOS coalesces more
+(measured: 5 to 10 ms late by default, about 2.0 ms with tier 0).
 
 The Mach real-time policy (`THREAD_TIME_CONSTRAINT_POLICY`) does better (about
 0.07 ms), but it needs a CPU budget per wakeup (computation and constraint),

@@ -5,7 +5,6 @@ import dataclasses
 from dataclasses import dataclass, field
 from typing import Annotated, Any, final, override
 
-from larry.core.clock import Time
 from larry.messages import Alarm, BrakeCommand, CommandResult, CommandVerdict, Distance, Header, Mission, OperatorCommand
 from larry.core.node import AbstractNode, NoParams
 from larry.core.ports import (
@@ -33,8 +32,8 @@ from larry.core.triggers import Activation, Deadline, Every, OnWrite, Triggers
 MS = 1_000_000
 
 
-def distance(t: Time, m: float) -> Distance:
-    return Distance(Header(t), m)
+def distance(t_ns: int, m: float) -> Distance:
+    return Distance(Header(t_ns), m)
 
 
 def instance(node_type: type[AbstractNode[Any, Any, Any]], wiring: dict[str, str], **params: Any) -> Instance:
@@ -84,7 +83,7 @@ class Sensor(AbstractNode[SensorParams, NoInputs, SensorOut]):
     def step(self, _inputs: NoInputs, act: Activation, /) -> SensorOut:
         if not act.ticked():
             return SensorOut()
-        out = SensorOut((distance(act.t, self.params.start_m - self.ticks * self.params.step_m),))
+        out = SensorOut((distance(act.t_ns, self.params.start_m - self.ticks * self.params.step_m),))
         self.ticks += 1
         return out
 
@@ -128,11 +127,11 @@ class Brake(AbstractNode[BrakeParams, BrakeIn, BrakeOut]):
             return BrakeOut()
         if act.missed("distance"):
             self.engaged = True
-            return BrakeOut((BrakeCommand(Header(act.t), True, math.nan),))
+            return BrakeOut((BrakeCommand(Header(act.t_ns), True, math.nan),))
         close = [d for d in inputs.distance if d.distance_m < self.params.threshold_m]
         if close:
             self.engaged = True
-            return BrakeOut((BrakeCommand(Header(act.t), True, close[0].distance_m),), frozenset({Alarm.OBSTACLE_TOO_CLOSE}))
+            return BrakeOut((BrakeCommand(Header(act.t_ns), True, close[0].distance_m),), frozenset({Alarm.OBSTACLE_TOO_CLOSE}))
         return BrakeOut()
 
 
@@ -172,7 +171,7 @@ class Phases(AbstractNode[PhasesParams, NoInputs, PhaseOut]):
         self.ticks += 1
         if self.ticks % self.params.write_every:
             return PhaseOut()
-        return PhaseOut(Mission(Header(act.t), self.ticks // self.params.write_every))
+        return PhaseOut(Mission(Header(act.t_ns), self.ticks // self.params.write_every))
 
 
 @final
@@ -285,7 +284,7 @@ class EchoOut:
 @final
 @dataclass(frozen=True, slots=True)
 class Echo(AbstractNode[NoParams, EchoIn, EchoOut]):
-    """Writes on every step, also at the start: two of them in a ring never leave t0."""
+    """Writes on every step, also at the start: two of them in a ring never leave t0_ns."""
     name: str = "echo"
     params: NoParams = field(default_factory=NoParams)
 
@@ -295,7 +294,7 @@ class Echo(AbstractNode[NoParams, EchoIn, EchoOut]):
 
     @override
     def step(self, _inputs: EchoIn, act: Activation, /) -> EchoOut:
-        return EchoOut((distance(act.t, 1.0),))
+        return EchoOut((distance(act.t_ns, 1.0),))
 
 
 # --- request-response -------------------------------------------------------------------------
@@ -338,7 +337,7 @@ class Client(AbstractNode[ClientParams, ClientIn, ClientOut]):
             return ClientOut()
         self.sent += 1
         k = self.sent
-        return ClientOut((Outgoing(k, OperatorCommand(Header(act.t), k, k % 2)),))
+        return ClientOut((Outgoing(k, OperatorCommand(Header(act.t_ns), k, k % 2)),))
 
 
 @final
@@ -379,7 +378,7 @@ class Server(AbstractNode[ServerParams, ServerIn, ServerOut]):
             Reply(
                 r.id,
                 CommandVerdict(
-                    Header(act.t),
+                    Header(act.t_ns),
                     r.request.command_id,
                     CommandResult.ACCEPTED if r.request.kind % 2 == 0 else CommandResult.DENIED,
                 ),
@@ -395,7 +394,7 @@ class Server(AbstractNode[ServerParams, ServerIn, ServerOut]):
 @final
 @dataclass(frozen=True, slots=True)
 class WakeOut:
-    wake: Annotated[Time | None, WakeAt()] = None
+    wake_ns: Annotated[int | None, WakeAt()] = None
 
 
 @final
@@ -420,4 +419,4 @@ class Waker(AbstractNode[WakerParams, NoInputs, WakeOut]):
     @override
     def step(self, _inputs: NoInputs, act: Activation, /) -> WakeOut:
         self.steps += 1
-        return WakeOut(act.t + self.steps * self.params.base_ns)
+        return WakeOut(act.t_ns + self.steps * self.params.base_ns)

@@ -18,7 +18,7 @@ sim, UDP on the vehicle) is not this node's business.
 from dataclasses import dataclass, field
 from typing import Annotated, final, override
 
-from larry.core.clock import Time, seconds
+from larry.core.clock import ns_from_s
 from larry.mavlink import dialect
 from larry.mavlink.codec import CONTROL_UNIT, LINK_DEPTH, MISSION_UNIT, MavMessage, pack, unpack
 from larry.mavlink.reliable import Outbox
@@ -76,7 +76,7 @@ class Outputs:
     """Written only when (maneuver, done) changes."""
     cu_link: Annotated[LinkStatus | None, StateOut(LinkStatus)] = None
     """Written only when the link goes up or down."""
-    wake: Annotated[Time | None, WakeAt()] = None
+    wake_ns: Annotated[int | None, WakeAt()] = None
     """The next retry of an unacknowledged command. None: nothing pending."""
 
 
@@ -123,13 +123,13 @@ class ControlUnitBridge(AbstractNode[Params, Inputs, Outputs]):
             OnWrite("brake"),
             OnWrite("maneuver"),
             OnWrite("downlink"),
-            Deadline("downlink", seconds(self.params.link_timeout_s)),
-            Every(seconds(self.params.heartbeat_s), "heartbeat"),
+            Deadline("downlink", ns_from_s(self.params.link_timeout_s)),
+            Every(ns_from_s(self.params.heartbeat_s), "heartbeat"),
         )
 
     @override
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
-        t = act.t
+        t_ns = act.t_ns
         connected = self.connected
         vehicle: VehicleState | None = None
         status: ControlUnitStatus | None = None
@@ -138,9 +138,9 @@ class ControlUnitBridge(AbstractNode[Params, Inputs, Outputs]):
             if isinstance(m, Heartbeat):
                 connected = True
             elif isinstance(m, LocalPosition):
-                vehicle = state_from_mavlink(m, t)
+                vehicle = state_from_mavlink(m, t_ns)
             elif isinstance(m, CuStatus):
-                status = cu_status_from_mavlink(m, t) or status
+                status = cu_status_from_mavlink(m, t_ns) or status
             elif isinstance(m, CommandAck):
                 self.outbox = self.outbox.acked(command_id(m))
         if act.missed("downlink") and connected:
@@ -149,19 +149,19 @@ class ControlUnitBridge(AbstractNode[Params, Inputs, Outputs]):
         # 2. New commands go into the outbox; `due` below sends them at once.
         for b in inputs.brake:
             if b.engaged:
-                self.outbox, _ = self.outbox.submit(*brake_params(b), t)
+                self.outbox, _ = self.outbox.submit(*brake_params(b), t_ns)
         request = inputs.maneuver.value
         if request is not None and request.maneuver != self.maneuver:  # a handover: send once, reliably
-            self.outbox, _ = self.outbox.submit(*maneuver_params(request), t)
+            self.outbox, _ = self.outbox.submit(*maneuver_params(request), t_ns)
             self.maneuver = Maneuver(request.maneuver)
 
         # 3. Uplink: the latest setpoint only (older ones are obsolete), then commands, then a heartbeat.
         send: list[MavMessage] = [guidance_to_mavlink(g, CONTROL_UNIT) for g in inputs.guidance[-1:]]
-        self.outbox, commands = self.outbox.due(t, seconds(self.params.retry_s), CONTROL_UNIT)
+        self.outbox, commands = self.outbox.due(t_ns, ns_from_s(self.params.retry_s), CONTROL_UNIT)
         send += commands
         if act.ticked("heartbeat") or act.started:
             send.append(heartbeat(dialect.MAV_TYPE_ONBOARD_CONTROLLER))
-        self.seq, frames = pack(send, MISSION_UNIT, self.seq, t)
+        self.seq, frames = pack(send, MISSION_UNIT, self.seq, t_ns)
 
         # 4. State outputs, only on change. `key` drops the stamp, so a repeated status is not a change.
         key = (Maneuver(status.maneuver), status.done) if status is not None else self.status
@@ -169,8 +169,8 @@ class ControlUnitBridge(AbstractNode[Params, Inputs, Outputs]):
             uplink=frames,
             vehicle_state=vehicle,
             cu_status=status if status is not None and key != self.status else None,
-            cu_link=LinkStatus(Header(t), connected) if connected is not None and connected != self.connected else None,
-            wake=min((p.due for p in self.outbox.pending), default=None),
+            cu_link=LinkStatus(Header(t_ns), connected) if connected is not None and connected != self.connected else None,
+            wake_ns=min((p.due_ns for p in self.outbox.pending), default=None),
         )
         self.status, self.connected = key, connected
         return out

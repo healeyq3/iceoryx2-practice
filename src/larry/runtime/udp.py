@@ -95,10 +95,10 @@ def run_link(
                 if source != peer:
                     stats.foreign += 1
                     continue
-                t = clock.now()
+                t_ns = clock.now_ns()
                 for frame in split_frames(data):
                     if len(frame) <= MAX_FRAME:
-                        rx.write(t, to_frame(frame, t))
+                        rx.write(t_ns, to_frame(frame, t_ns))
                         stats.received += 1
     return stats
 

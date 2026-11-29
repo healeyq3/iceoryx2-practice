@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pymavlink.dialects.v20 import common  # pyright: ignore[reportMissingTypeStubs]
 
-from larry.core.clock import NS_PER_S, Time
+from larry.core.clock import NS_PER_S
 from larry.mavlink import dialect
 from larry.mavlink.codec import MISSION_UNIT, OPERATOR, decode, encode, frame_bytes, from_ms, pack, to_frame, to_ms, unpack
 from larry.mavlink.reliable import Inbox, Outbox, Replies
@@ -80,7 +80,7 @@ def test_frames_round_trip_and_bad_frames_are_dropped() -> None:
 
 
 @pytest.mark.parametrize("stamp", [0, T, 2**32 * 1_000_000 * 3 + 5 * 1_000_000])  # incl. after 3 uint32 wraps
-def test_time_boot_ms_unwraps_near_the_receiver(stamp: Time) -> None:
+def test_time_boot_ms_unwraps_near_the_receiver(stamp: int) -> None:
     for receiver in (stamp, stamp + 5 * NS_PER_S, max(0, stamp - 5 * NS_PER_S)):
         assert from_ms(to_ms(stamp), receiver) == stamp
 

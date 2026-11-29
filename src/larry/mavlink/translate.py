@@ -17,7 +17,6 @@ through `time_boot_ms` (codec.to_ms / from_ms): millisecond resolution.
 
 import math
 
-from larry.core.clock import Time
 from larry.mavlink import dialect
 from larry.mavlink.codec import Endpoint, MavMessage, from_ms, to_ms
 from larry.messages import (
@@ -116,7 +115,7 @@ def guidance_to_mavlink(g: Guidance, target: Endpoint) -> PositionTarget:
     )  # fmt: skip
 
 
-def guidance_from_mavlink(m: PositionTarget, near: Time) -> Guidance | None:
+def guidance_from_mavlink(m: PositionTarget, near: int) -> Guidance | None:
     """None unless it is a velocity setpoint in the local frame (the only kind Larry sends).
 
     `near` is the receive time; it undoes the wrap of `time_boot_ms` (codec.from_ms).
@@ -135,7 +134,7 @@ def state_to_mavlink(s: VehicleState) -> LocalPosition:
     return LocalPosition(to_ms(s.header.stamp_ns), x, y, 0.0, vx, vy, 0.0)
 
 
-def state_from_mavlink(m: LocalPosition, near: Time) -> VehicleState:
+def state_from_mavlink(m: LocalPosition, near: int) -> VehicleState:
     """VehicleState from LOCAL_POSITION_NED (z and vz dropped). `near`: the receive time (codec.from_ms)."""
     return VehicleState(header=Header(stamp_ns=from_ms(m.time_boot_ms, near)), position=(m.x, m.y), velocity=(m.vx, m.vy))
 
@@ -173,11 +172,11 @@ def brake_params(b: BrakeCommand) -> tuple[int, Params]:
     return M.LARRY_CMD_EMERGENCY_BRAKE, (b.distance_m, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
-def brake_from_mavlink(m: CommandLong, t: Time) -> BrakeCommand | None:
-    """A COMMAND_LONG carries no time: the brake is stamped with the receive time `t`."""
+def brake_from_mavlink(m: CommandLong, t_ns: int) -> BrakeCommand | None:
+    """A COMMAND_LONG carries no time: the brake is stamped with the receive time `t_ns`."""
     if m.command != M.LARRY_CMD_EMERGENCY_BRAKE:
         return None
-    return BrakeCommand(header=Header(stamp_ns=t), engaged=True, distance_m=m.param2)
+    return BrakeCommand(header=Header(stamp_ns=t_ns), engaged=True, distance_m=m.param2)
 
 
 def operator_params(c: OperatorCommand) -> tuple[int, Params]:
@@ -186,13 +185,13 @@ def operator_params(c: OperatorCommand) -> tuple[int, Params]:
     return OPERATOR_COMMANDS[OperatorCommandKind(c.kind)], (0.0, 0.0, 0.0, x, y, 0.0)
 
 
-def operator_from_mavlink(m: CommandLong, t: Time) -> OperatorCommand | None:
+def operator_from_mavlink(m: CommandLong, t_ns: int) -> OperatorCommand | None:
     """None unless it is a LARRY_CMD_* operator command. Stamped with the receive time; target (0, 0) unless TASK."""
     kind = _OPERATOR_KINDS.get(m.command)
     if kind is None:
         return None
     target = (m.param5, m.param6) if kind is OperatorCommandKind.TASK else (0.0, 0.0)
-    return OperatorCommand(header=Header(stamp_ns=t), command_id=command_id(m), kind=kind, target=target)
+    return OperatorCommand(header=Header(stamp_ns=t_ns), command_id=command_id(m), kind=kind, target=target)
 
 
 # --- authority handover (docs/mission.md) ----------------------------------------------
@@ -203,10 +202,10 @@ def maneuver_params(r: ManeuverRequest) -> tuple[int, Params]:
     return M.LARRY_CMD_MANEUVER, (float(MANEUVERS[Maneuver(r.maneuver)]), 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
-def maneuver_from_mavlink(m: CommandLong, t: Time) -> ManeuverRequest | None:
+def maneuver_from_mavlink(m: CommandLong, t_ns: int) -> ManeuverRequest | None:
     """None unless it is a LARRY_CMD_MANEUVER with a known maneuver. Stamped with the receive time."""
     maneuver = _MANEUVERS.get(int(m.param2)) if m.command == M.LARRY_CMD_MANEUVER else None
-    return None if maneuver is None else ManeuverRequest(header=Header(stamp_ns=t), maneuver=maneuver)
+    return None if maneuver is None else ManeuverRequest(header=Header(stamp_ns=t_ns), maneuver=maneuver)
 
 
 def cu_status_to_mavlink(s: ControlUnitStatus) -> CuStatus:
@@ -214,7 +213,7 @@ def cu_status_to_mavlink(s: ControlUnitStatus) -> CuStatus:
     return CuStatus(to_ms(s.header.stamp_ns), MANEUVERS[Maneuver(s.maneuver)], int(s.done))
 
 
-def cu_status_from_mavlink(m: CuStatus, near: Time) -> ControlUnitStatus | None:
+def cu_status_from_mavlink(m: CuStatus, near: int) -> ControlUnitStatus | None:
     """None if the maneuver is unknown. `near`: the receive time (codec.from_ms)."""
     maneuver = _MANEUVERS.get(m.maneuver)
     if maneuver is None:
@@ -230,12 +229,12 @@ def heartbeat(mav_type: int, custom_mode: int = 0) -> Heartbeat:
     return Heartbeat(mav_type, M.MAV_AUTOPILOT_INVALID, 0, custom_mode, M.MAV_STATE_ACTIVE, 3)
 
 
-def status(t: Time, *, phase: int, health: int, last_command_id: int, obstacle_m: float = math.nan, progress: float = math.nan) -> LarryStatus:
+def status(t_ns: int, *, phase: int, health: int, last_command_id: int, obstacle_m: float = math.nan, progress: float = math.nan) -> LarryStatus:
     """LARRY_STATUS telemetry. `phase` is a LARRY_PHASE and `health` LARRY_HEALTH bits (already translated).
 
     NaN `obstacle_m`: no obstacle picture. NaN `progress`: no task progress.
     """
-    return LarryStatus(to_ms(t), last_command_id, progress, obstacle_m, phase, health)
+    return LarryStatus(to_ms(t_ns), last_command_id, progress, obstacle_m, phase, health)
 
 
 def health_to_mavlink(bits: int) -> int:

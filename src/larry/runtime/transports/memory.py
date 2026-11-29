@@ -12,7 +12,6 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, final, override
 
-from larry.core.clock import Time
 from larry.core.message import Message
 from larry.core.ports import Incoming, RequestId, Response
 from larry.runtime.transport import (
@@ -60,20 +59,20 @@ class Bus:
         """A transport for one node (the name identifies it as a request client)."""
         return MemoryTransport(self, node_name)
 
-    def _typed(self, service: str, t: object) -> None:
+    def _typed(self, service: str, kind: object) -> None:
         """Bind the service to a kind and message type on first use; raise TypeError on a mismatch later."""
-        known = self._types.setdefault(service, t)
-        if known != t:
-            raise TypeError(f"service {service!r} carries {known}, not {t}")
+        known = self._types.setdefault(service, kind)
+        if known != kind:
+            raise TypeError(f"service {service!r} carries {known}, not {kind}")
 
-    def stream_queues(self, service: str, t: type[Message]) -> list[deque[Message]]:
+    def stream_queues(self, service: str, msg_type: type[Message]) -> list[deque[Message]]:
         """The readers' queues of a stream (a writer appends to each)."""
-        self._typed(service, ("stream", t))
+        self._typed(service, ("stream", msg_type))
         return self._streams.setdefault(service, [])
 
-    def state_slot(self, service: str, t: type[Message]) -> list[Stored[Message]]:
+    def state_slot(self, service: str, msg_type: type[Message]) -> list[Stored[Message]]:
         """A list of length 0 (never written) or 1 (the latest value)."""
-        self._typed(service, ("state", t))
+        self._typed(service, ("state", msg_type))
         return self._states.setdefault(service, [])
 
     def event_sets(self, service: str) -> list[set[int]]:
@@ -109,7 +108,7 @@ class _StreamWriter[M: Message](AbstractStreamWriter[M]):
         self._queues = queues
 
     @override
-    def write(self, t: Time, msg: M) -> None:
+    def write(self, t_ns: int, msg: M) -> None:
         for q in self._queues:
             q.append(msg.copy())
 
@@ -126,7 +125,7 @@ class _StateReader[M: Message](AbstractStateReader[M]):
         if not self._slot:
             return None
         s = self._slot[0]
-        return Stored(s.value.copy(), s.t, s.seq)  # pyright: ignore[reportReturnType]  # slot holds M: Bus checks the type
+        return Stored(s.value.copy(), s.t_ns, s.seq)  # pyright: ignore[reportReturnType]  # slot holds M: Bus checks the type
 
 
 @final
@@ -137,9 +136,9 @@ class _StateWriter[M: Message](AbstractStateWriter[M]):
         self._slot = slot
 
     @override
-    def write(self, t: Time, value: M) -> None:
+    def write(self, t_ns: int, value: M) -> None:
         seq = self._slot[0].seq + 1 if self._slot else 1
-        self._slot[:] = [Stored(value.copy(), t, seq)]
+        self._slot[:] = [Stored(value.copy(), t_ns, seq)]
 
 
 @final
@@ -164,7 +163,7 @@ class _EventWriter(AbstractEventWriter):
         self._sets = sets
 
     @override
-    def write(self, t: Time, ids: frozenset[int]) -> None:
+    def write(self, t_ns: int, ids: frozenset[int]) -> None:
         for s in self._sets:
             s.update(ids)
 
@@ -185,7 +184,7 @@ class _Server[Q: Message, R: Message](AbstractServer[Q, R]):
         return tuple(out)
 
     @override
-    def reply(self, t: Time, to: RequestId, response: R) -> None:
+    def reply(self, t_ns: int, to: RequestId, response: R) -> None:
         if to not in self._open:
             raise ValueError(f"reply to {to}: no such open request")
         self._open.discard(to)
@@ -202,7 +201,7 @@ class _Client[Q: Message, R: Message](AbstractClient[Q, R]):
         _ = channel.replies.setdefault(name, [])
 
     @override
-    def send(self, t: Time, seq: int, request: Q) -> None:
+    def send(self, t_ns: int, seq: int, request: Q) -> None:
         self._channel.requests.append(Incoming(RequestId(self._name, seq), request.copy()))
 
     @override

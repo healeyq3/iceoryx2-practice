@@ -5,7 +5,7 @@
 
 One JSON line per command, one per answer. The channel carries times, causes
 and port names only (the Commit report); data goes over iceoryx2, as on the
-vehicle. Commands: step(t, causes), commit, stop.
+vehicle. Commands: step(t_ns, causes), commit, stop.
 
 `begin_*` writes the command and returns; `end_*` reads the answer. The
 conductor begins a phase on every runner of a wave before it ends any, so the
@@ -63,26 +63,26 @@ def _decode_cause(c: list[str]) -> Cause:
 
 def encode_activation(act: Activation) -> dict[str, Any]:
     """An activation as JSON (causes sorted, so the line is the same in every process)."""
-    return {"t": act.t, "causes": sorted(_encode_cause(c) for c in act.causes)}
+    return {"t_ns": act.t_ns, "causes": sorted(_encode_cause(c) for c in act.causes)}
 
 
 def decode_activation(d: dict[str, Any]) -> Activation:
     """The inverse of `encode_activation`."""
     causes: list[list[str]] = d["causes"]
-    return Activation(int(d["t"]), frozenset(_decode_cause(c) for c in causes))
+    return Activation(int(d["t_ns"]), frozenset(_decode_cause(c) for c in causes))
 
 
 def encode_commit(c: Commit) -> dict[str, Any]:
     """A commit report as JSON (sets sorted)."""
-    return {"written": sorted(c.written), "replied_to": sorted(c.replied_to), "wake_at": c.wake_at}
+    return {"written": sorted(c.written), "replied_to": sorted(c.replied_to), "wake_at_ns": c.wake_at_ns}
 
 
 def decode_commit(d: dict[str, Any]) -> Commit:
     """The inverse of `encode_commit`."""
     written: list[str] = d["written"]
     replied: list[str] = d["replied_to"]
-    wake: int | None = d["wake_at"]
-    return Commit(frozenset(written), frozenset(replied), wake)
+    wake_at_ns: int | None = d["wake_at_ns"]
+    return Commit(frozenset(written), frozenset(replied), wake_at_ns)
 
 
 # --- node-process side ------------------------------------------------------------------------

@@ -14,7 +14,7 @@ sensor's own period (R-N-01):
 | battery    | State  | Every 1 s               | charge: drains with time and distance       |
 | truth      | State  | every step              | Larry's true state, for the fake control unit |
 
-Each output is stamped with its sample time t: the world is the source of
+Each output is stamped with its sample time t_ns: the world is the source of
 sample times in sim.
 """
 
@@ -22,7 +22,7 @@ import math
 from dataclasses import dataclass, field, replace
 from typing import Annotated, Final, final, override
 
-from larry.core.clock import NS_PER_S, Time, seconds
+from larry.core.clock import NS_PER_S, ns_from_s
 from larry.nodes.guidance.geometry import Vec, vec
 from larry.messages import Actuation, Battery, Distance, Header, VehicleState
 from larry.core.node import AbstractNode
@@ -66,7 +66,7 @@ class World:
     velocity: Vec = (0.0, 0.0)
     """m/s, local frame."""
     acceleration: Vec = (0.0, 0.0)  # held until the next actuation message
-    t: Time | None = None  # time of `position`; None before the first step
+    t_ns: int | None = None  # time of `position`; None before the first step
     hit: bool = False
     """Latched: Larry hit the wall and stays there."""
     charge: float = 1.0
@@ -89,7 +89,7 @@ class Params:
     lidar_noise_m: float = 0.05
     """Lidar noise, standard deviation (m)."""
     battery_initial: float = 1.0
-    """Charge at t0 (0 to 1)."""
+    """Charge at t0_ns (0 to 1)."""
     battery_drain_per_s: float = 0.0
     """Charge lost per second (fraction/s)."""
     battery_drain_per_m: float = 0.0
@@ -104,8 +104,8 @@ class SimWorld(AbstractNode[Params, Inputs, Outputs]):
     """The vehicle, the world and the sensor pipelines (sim only); see the module docstring.
 
     Triggers: four Every periods (physics, ultrasonic, lidar, battery).
-    Each step integrates to t, writes the outputs whose period ticked, then
-    takes the newest actuation, which applies from t on.
+    Each step integrates to t_ns, writes the outputs whose period ticked, then
+    takes the newest actuation, which applies from t_ns on.
     """
 
     name: str = "sim_world"
@@ -122,43 +122,43 @@ class SimWorld(AbstractNode[Params, Inputs, Outputs]):
 
     @override
     def triggers(self) -> Triggers:
-        sensor = seconds(self.params.sensor_s)
+        sensor = ns_from_s(self.params.sensor_s)
         return (
-            Every(seconds(self.params.physics_s), "physics"),
+            Every(ns_from_s(self.params.physics_s), "physics"),
             Every(sensor, "ultrasonic"),
-            Every(sensor, "lidar", offset=sensor // 2),
-            Every(seconds(self.params.battery_s), "battery"),
+            Every(sensor, "lidar", offset_ns=sensor // 2),
+            Every(ns_from_s(self.params.battery_s), "battery"),
         )
 
     @override
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
-        t = act.t
-        world = self.integrate(self.world, t)
+        t_ns = act.t_ns
+        world = self.integrate(self.world, t_ns)
         wall = self.params.wall_x_m - world.position[0]
-        header = Header(t)
-        ultrasonic = max(0.0, wall + rng(self.params.seed, ULTRASONIC_NOISE, t).gauss(0.0, self.params.noise_m))
-        lidar = max(0.0, wall + rng(self.params.seed, LIDAR_NOISE, t).gauss(0.0, self.params.lidar_noise_m)) if wall <= self.params.lidar_range_m else math.inf
+        header = Header(t_ns)
+        ultrasonic = max(0.0, wall + rng(self.params.seed, ULTRASONIC_NOISE, t_ns).gauss(0.0, self.params.noise_m))
+        lidar = max(0.0, wall + rng(self.params.seed, LIDAR_NOISE, t_ns).gauss(0.0, self.params.lidar_noise_m)) if wall <= self.params.lidar_range_m else math.inf
         out = Outputs(
             ultrasonic=(Distance(header, ultrasonic),) if act.ticked("ultrasonic") else (),
             lidar=(Distance(header, lidar),) if act.ticked("lidar") else (),
             battery=Battery(header, world.charge) if act.ticked("battery") else None,
             truth=VehicleState(header, world.position, world.velocity),
         )
-        if inputs.actuation:  # applies from t on
+        if inputs.actuation:  # applies from t_ns on
             world = replace(world, acceleration=vec(inputs.actuation[-1].acceleration))
         self.world = world
         return out
 
-    def integrate(self, world: World, t: Time) -> World:
-        """Advance from world.t to t (semi-implicit Euler, one step)."""
-        dt = 0.0 if world.t is None else (t - world.t) / NS_PER_S
+    def integrate(self, world: World, t_ns: int) -> World:
+        """Advance from world.t_ns to t_ns (semi-implicit Euler, one step)."""
+        dt = 0.0 if world.t_ns is None else (t_ns - world.t_ns) / NS_PER_S
         if world.hit:
-            return replace(world, t=t)
+            return replace(world, t_ns=t_ns)
         (x, y), (vx, vy), (ax, ay) = world.position, world.velocity, world.acceleration
         vx, vy = vx + ax * dt, vy + ay * dt
         x, y = x + vx * dt, y + vy * dt
         moved = math.hypot(x - world.position[0], y - world.position[1])
         charge = max(0.0, world.charge - self.params.battery_drain_per_s * dt - self.params.battery_drain_per_m * moved)
         if x >= self.params.wall_x_m:  # crash: stop dead at the wall
-            return World(position=(self.params.wall_x_m, y), t=t, hit=True, charge=charge)
-        return World(position=(x, y), velocity=(vx, vy), acceleration=(ax, ay), t=t, charge=charge)
+            return World(position=(self.params.wall_x_m, y), t_ns=t_ns, hit=True, charge=charge)
+        return World(position=(x, y), velocity=(vx, vy), acceleration=(ax, ay), t_ns=t_ns, charge=charge)

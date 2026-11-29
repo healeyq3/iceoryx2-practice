@@ -8,7 +8,7 @@ The math is in `lockstep.md` §5–7. The requirements are in `about-larry.md`.
 1. A **node** is a deterministic step: `outputs = node.step(inputs, activation)`. It keeps its own state, and it never touches a clock, a transport, or a service name.
 2. **Ports** are what a node exchanges (data flow). There are four kinds: Stream, State, Event, Request.
 3. **Triggers** are what makes a node step (control flow): `Every`, `OnWrite`, `Deadline`, and the `WakeAt` output. The node that steps declares them.
-4. **Time is t only.** A write stamped t triggers its readers at the same t. Inside an instant, the conductor orders the steps in *waves*; nodes never see the waves.
+4. **Time is t only.** A write stamped t triggers its readers at the same t. In code every time is an `int` of nanoseconds named `..._ns` (`act.t_ns`, `period_ns`, `clock.now_ns()`); config params in seconds are `float`, named `..._s`. Inside an instant, the conductor orders the steps in *waves*; nodes never see the waves.
 5. **One node per process.** The launcher creates every iceoryx2 service first, then starts one process per node. In real time each node runs its own loop. In sim the launcher is the *conductor*: it owns time, and data still goes over iceoryx2.
 
 ## 2 Ports (`larry.core.ports`)
@@ -16,7 +16,7 @@ The math is in `lockstep.md` §5–7. The requirements are in `about-larry.md`.
 | Kind | Input field type | Output field type | Writers | Semantics |
 |---|---|---|---|---|
 | Stream | `tuple[M, ...]` | `tuple[M, ...]` | one | every message since the last step, in order (at most `depth`) |
-| State | `Latest[M]` (value, t, changed) | `M \| None` (None: no write) | one | the latest value; a late reader sees it at once |
+| State | `Latest[M]` (value, t_ns, changed) | `M \| None` (None: no write) | one | the latest value; a late reader sees it at once |
 | Event | `frozenset[E]` | `frozenset[E]` | many | the ids written since the last step; repeats collapse, no payload |
 | Request | server: `tuple[Incoming[Q], ...]` → `tuple[Reply[R], ...]`; client: `tuple[Outgoing[Q], ...]` → `tuple[Response[R], ...]` | | many clients, one server | the server answers each request in the step that receives it; the reply goes to that client only |
 
@@ -29,15 +29,15 @@ The field shape is checked when the node class is defined.
 
 ```python
 def triggers(self) -> Triggers:                       # kinds in code ...
-    return (OnWrite("distance"), Deadline("distance", seconds(self.timeout_s)))   # ... numbers from params
+    return (OnWrite("distance"), Deadline("distance", ns_from_s(self.params.timeout_s)))   # ... numbers from params
 ```
 
 | Trigger | Fires at | Cause in `act.causes` |
 |---|---|---|
-| (always) | t0, once | `Start` (`act.started`) |
-| `Every(period, name, offset)` | t0 + offset + k·period | `Tick(name)` (`act.ticked(name)`) |
+| (always) | t0_ns, once | `Start` (`act.started`) |
+| `Every(period_ns, name, offset_ns)` | t0_ns + offset_ns + k·period_ns | `Tick(name)` (`act.ticked(name)`) |
 | `OnWrite(port)` | each write to that input | `Wrote(port)` |
-| `Deadline(port, timeout)` | no write for `timeout` (from t0, then from each write); fires once | `Missed(port)` |
+| `Deadline(port, timeout_ns)` | no write for `timeout_ns` (from t0_ns, then from each write); fires once | `Missed(port)` |
 | `WakeAt` output field | the time the node asked for in its last step | `Woke` |
 
 The **receiver** declares every trigger. A writer only writes; it never knows who reacts.

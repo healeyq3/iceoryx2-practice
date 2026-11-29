@@ -4,25 +4,25 @@ The conductor holds one Schedule (larry.core.triggers) per node and talks to one
 runner per node. It never sees data: runners report only which ports they wrote,
 which clients they answered, and their WakeAt request (larry.runtime.runner.Commit).
 
-One instant t:
+One instant t_ns:
 
-    t = the earliest next_time() of all schedules
+    t_ns = the earliest next_time() of all schedules
     repeat (one *wave* per pass):
-        due = every node whose schedule is due at t
+        due = every node whose schedule is due at t_ns
         if none: the instant is over
         step phase:   each due runner reads its inputs and steps; outputs held     (barrier)
         commit phase: each due runner writes its outputs                            (barrier)
-        for each written port: the readers that trigger on it are written at t
-                               (so they are due at t: the next wave)
+        for each written port: the readers that trigger on it are written at t_ns
+                               (so they are due at t_ns: the next wave)
 
-A write at t reaches its readers at t: nothing is added to the time. The
+A write at t_ns reaches its readers at t_ns: nothing is added to the time. The
 waves only order the steps inside the instant (like VHDL delta cycles). Inside
 a wave, every node reads what was committed before the wave, so the order of
-nodes in a wave does not matter. A node can step more than once at the same t,
+nodes in a wave does not matter. A node can step more than once at the same t_ns,
 once per wave that triggers it.
 
 A cycle of OnWrite triggers where every node writes on every step would never
-leave the instant. The conductor stops after MAX_WAVES waves at one t with
+leave the instant. The conductor stops after MAX_WAVES waves at one t_ns with
 ZeroDelayLoop, naming the nodes. That is a design error in the graph (as an
 algebraic loop is in Simulink): break it with a timer, or by writing only on
 change.
@@ -38,7 +38,6 @@ from dataclasses import dataclass
 from typing import Final, final, override
 
 from larry.core.abstract import Module
-from larry.core.clock import Time
 from larry.system.graph import Graph
 from larry.runtime.runner import Commit, NodeRunner, OnStep
 from larry.runtime.transports.memory import Bus
@@ -48,7 +47,7 @@ MAX_WAVES: Final = 64
 
 
 class ZeroDelayLoop(RuntimeError):
-    """Nodes kept triggering each other at one t for more than MAX_WAVES waves (a design error in the graph)."""
+    """Nodes kept triggering each other at one t_ns for more than MAX_WAVES waves (a design error in the graph)."""
 
 
 class AbstractNodeRunner(Module, abc.ABC):
@@ -122,7 +121,7 @@ class LocalRunner(AbstractNodeRunner):
 class Wave:
     """One wave, for tracing: the instant, the wave number in it, and who stepped."""
 
-    t: Time
+    t_ns: int
     n: int
     nodes: tuple[str, ...]
 
@@ -132,13 +131,13 @@ type OnWave = Callable[[Wave], None]
 
 @final
 class Conductor:
-    """Runs a graph in logical time: it decides when each node steps, and at which t.
+    """Runs a graph in logical time: it decides when each node steps, and at which t_ns.
 
     It keeps the trigger state (a Schedule) of every node, and drives one runner per
     instance through instants and waves (the module docstring). It never sees data,
     only each commit's report.
 
-    No start handshake is needed: every node is due at t0 (the Start cause), so the
+    No start handshake is needed: every node is due at t0_ns (the Start cause), so the
     first wave holds every node, and its step barrier returns only when every runner
     exists, with its endpoints open. So no write is committed before every reader exists.
 
@@ -146,45 +145,45 @@ class Conductor:
     one RemoteRunner per node process. Both give the same steps, line for line.
     """
 
-    __slots__ = ("graph", "runners", "schedules", "t", "_on_wave")
+    __slots__ = ("graph", "runners", "schedules", "t_ns", "_on_wave")
 
-    def __init__(self, graph: Graph, runners: Mapping[str, AbstractNodeRunner], t0: Time = 0, on_wave: OnWave | None = None) -> None:
+    def __init__(self, graph: Graph, runners: Mapping[str, AbstractNodeRunner], t0_ns: int = 0, on_wave: OnWave | None = None) -> None:
         if missing := sorted({i.name for i in graph.instances} ^ set(runners)):
             raise ValueError(f"runners and graph instances differ: {missing}")
         self.graph = graph
         self.runners = dict(runners)
-        self.schedules = {i.name: Schedule.of(i.triggers, t0) for i in graph.instances}
-        self.t = t0
+        self.schedules = {i.name: Schedule.of(i.triggers, t0_ns) for i in graph.instances}
+        self.t_ns = t0_ns
         self._on_wave = on_wave
 
-    def next_time(self) -> Time | None:
+    def next_ns(self) -> int | None:
         """The earliest time any node is due (a timer, a deadline, a WakeAt); None if no node will ever step again."""
-        return min((t for s in self.schedules.values() if (t := s.next_time()) is not None), default=None)
+        return min((t_ns for s in self.schedules.values() if (t_ns := s.next_ns()) is not None), default=None)
 
-    def run_until(self, t_end: Time) -> None:
-        """Run every instant t <= t_end."""
-        while (t := self.next_time()) is not None and t <= t_end:
-            self.instant(t)
+    def run_until(self, t_end_ns: int) -> None:
+        """Run every instant t_ns <= t_end_ns."""
+        while (t_ns := self.next_ns()) is not None and t_ns <= t_end_ns:
+            self.instant(t_ns)
 
-    def instant(self, t: Time) -> None:
-        """Run every wave at time t, until no node is due at t.
+    def instant(self, t_ns: int) -> None:
+        """Run every wave at time t_ns, until no node is due at t_ns.
 
-        Example: the brake has OnWrite("distance"). At t, wave 1 steps the sim world (its
-        timer is due), which writes a distance sample stamped t. That write makes the
-        brake due at t, so the brake steps in wave 2, at the same t, and reads the sample.
-        "An earlier wave" means exactly this: a step at the same t whose writes caused this one.
+        Example: the brake has OnWrite("distance"). At t_ns, wave 1 steps the sim world (its
+        timer is due), which writes a distance sample stamped t_ns. That write makes the
+        brake due at t_ns, so the brake steps in wave 2, at the same t_ns, and reads the sample.
+        "An earlier wave" means exactly this: a step at the same t_ns whose writes caused this one.
 
         Raises ZeroDelayLoop after MAX_WAVES waves.
         """
-        self.t = t
+        self.t_ns = t_ns
         stepped: list[str] = []
         for n in range(1, MAX_WAVES + 1):
-            acts = {name: act for name, s in self.schedules.items() if s.next_time() == t and (act := s.take(t)) is not None}
+            acts = {name: act for name, s in self.schedules.items() if s.next_ns() == t_ns and (act := s.take(t_ns)) is not None}
             if not acts:
                 return
             stepped = sorted(acts)
             if self._on_wave is not None:
-                self._on_wave(Wave(t, n, tuple(stepped)))
+                self._on_wave(Wave(t_ns, n, tuple(stepped)))
             for name, act in acts.items():
                 self.runners[name].begin_step(act)
             for name in acts:
@@ -193,15 +192,15 @@ class Conductor:
                 self.runners[name].begin_commit()
             commits = {name: self.runners[name].end_commit() for name in acts}
             # Feed the reports back into the schedules: each write marks the readers' OnWrite
-            # and Deadline triggers at t, which makes them due in the next wave.
+            # and Deadline triggers at t_ns, which makes them due in the next wave.
             # A ReplyIn reader (only_requester) is marked only if it got a reply.
             for name, c in commits.items():
-                self.schedules[name].wake_at(c.wake_at)
+                self.schedules[name].wake_at(c.wake_at_ns)
                 for port in c.written:
                     for target in self.graph.fanout[(name, port)]:
                         if not target.only_requester or target.instance in c.replied_to:
-                            self.schedules[target.instance].written(target.port, t)
-        raise ZeroDelayLoop(f"t={t}: still stepping after {MAX_WAVES} waves; last wave: {stepped}")
+                            self.schedules[target.instance].written(target.port, t_ns)
+        raise ZeroDelayLoop(f"t_ns={t_ns}: still stepping after {MAX_WAVES} waves; last wave: {stepped}")
 
     def close(self) -> None:
         """Close every runner (stops the node processes of a sim across processes)."""
@@ -209,8 +208,8 @@ class Conductor:
             r.close()
 
 
-def local(graph: Graph, t0: Time = 0, on_step: OnStep | None = None, on_wave: OnWave | None = None) -> Conductor:
+def local(graph: Graph, t0_ns: int = 0, on_step: OnStep | None = None, on_wave: OnWave | None = None) -> Conductor:
     """The whole graph in this process, on one memory bus (a test harness)."""
     bus = Bus()
     runners: dict[str, AbstractNodeRunner] = {i.name: LocalRunner(NodeRunner(i, bus.transport(i.name), on_step)) for i in graph.instances}
-    return Conductor(graph, runners, t0, on_wave)
+    return Conductor(graph, runners, t0_ns, on_wave)

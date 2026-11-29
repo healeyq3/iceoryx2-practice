@@ -67,14 +67,14 @@ def _produced(r: StepRecord) -> str:
     return ", ".join(shown)
 
 
-def printer(name: str, t0: int) -> OnStep:
-    """The --show hook: one line per step that writes something (time since t0, causes, outputs)."""
+def printer(name: str, t0_ns: int) -> OnStep:
+    """The --show hook: one line per step that writes something (time since t0_ns, causes, outputs)."""
 
     def show(r: StepRecord) -> None:
         produced = _produced(r)
         if produced:
             causes = ",".join(sorted(type(c).__name__.lower() for c in r.act.causes))
-            print(f"{(r.act.t - t0) / NS_PER_S:9.3f}s  {name:18s} [{causes}] {produced}", flush=True)
+            print(f"{(r.act.t_ns - t0_ns) / NS_PER_S:9.3f}s  {name:18s} [{causes}] {produced}", flush=True)
 
     return show
 
@@ -121,7 +121,7 @@ def main() -> None:
     if args.record:
         hooks.append(Recorder(args.record, instance, cfg))
     if args.show:
-        hooks.append(printer(instance.name, 0 if sim else clock.now()))  # sim: t is logical, from 0
+        hooks.append(printer(instance.name, 0 if sim else clock.now_ns()))  # sim: t_ns is logical, from 0
 
     runner = NodeRunner(instance, transport, each_step(hooks))
     if shutdown is None:  # sim: the conductor owns time
@@ -132,7 +132,7 @@ def main() -> None:
     services, ports_of = watched(instance)
     request_prompt_timers()  # macOS timer coalescing: up to 5 ms late without it (larry.runtime.latency)
     stats = run_realtime(runner, transport.waiter(services, shutdown.fileno()), clock, shutdown, ports_of)
-    print(f"{instance.name}: {stats.steps} steps, {stats.missed_ticks} missed ticks, max lag {stats.max_lag / 1e6:.2f} ms", flush=True)
+    print(f"{instance.name}: {stats.steps} steps, {stats.missed_ticks} missed ticks, max lag {stats.max_lag_ns / 1e6:.2f} ms", flush=True)
 
 
 if __name__ == "__main__":

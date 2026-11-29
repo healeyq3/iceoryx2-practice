@@ -112,7 +112,7 @@ class Report:
     """What `Mission` says, without its stamp. The node writes `Mission` only when this changes.
 
     The step compares a new Report with the previous one. The stamp is left out,
-    so that the same content at a later t does not count as a change.
+    so that the same content at a later t_ns does not count as a change.
     """
 
     phase: Phase
@@ -219,7 +219,7 @@ class MissionStateMachine(AbstractNode[Params, Inputs, Outputs]):
         self.braked = self.braked or Alarm.OBSTACLE_TOO_CLOSE in inputs.alarms
         # Commands first, in order of arrival: each verdict sees the effect of the previous ones.
         verdicts = tuple(
-            Reply(r.id, CommandVerdict(Header(act.t), r.request.command_id, self.judge(r.request, seen))) for r in inputs.commands
+            Reply(r.id, CommandVerdict(Header(act.t_ns), r.request.command_id, self.judge(r.request, seen))) for r in inputs.commands
         )
         # Then at most one event transition.
         self.advance(seen, inputs.cu_status.value)
@@ -228,8 +228,8 @@ class MissionStateMachine(AbstractNode[Params, Inputs, Outputs]):
         report = self.report(seen, inputs)
         maneuver = MANEUVER[self.phase]
         out = Outputs(
-            mission=report.message(Header(act.t)) if report != self.reported else None,
-            maneuver=ManeuverRequest(Header(act.t), maneuver) if maneuver is not self.requested else None,
+            mission=report.message(Header(act.t_ns)) if report != self.reported else None,
+            maneuver=ManeuverRequest(Header(act.t_ns), maneuver) if maneuver is not self.requested else None,
             verdicts=verdicts,
         )
         self.reported, self.requested = report, maneuver

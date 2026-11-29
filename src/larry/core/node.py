@@ -22,13 +22,13 @@ params, inputs and outputs types once. Its only init fields are `name` and
 
         @override
         def triggers(self) -> Triggers:     # kinds here, numbers from params
-            return (OnWrite("distance"), Deadline("distance", seconds(self.params.timeout_s)))
+            return (OnWrite("distance"), Deadline("distance", ns_from_s(self.params.timeout_s)))
 
         @override
         def step(self, inputs: Inputs, act: Activation, /) -> Outputs: ...
 
 `Inputs`/`Outputs` are dataclasses whose fields declare ports (larry.core.ports).
-`act` says when (act.t) and why (act.causes) the node steps (larry.core.triggers).
+`act` says when (act.t_ns) and why (act.causes) the node steps (larry.core.triggers).
 A node never touches a transport, a clock, or a service name.
 """
 
@@ -144,7 +144,7 @@ class AbstractNode[P, I, O](Module, abc.ABC):
 
         The runner calls it when `act` is due. It must be deterministic and free of
         side effects outside the node: no clock, no I/O, and randomness only when
-        seeded from the params, the state, or `act.t`.
-        `inputs` holds what arrived since this node's previous step; `act.t` is
-        the only time. The outputs are written after the step, stamped `act.t`.
+        seeded from the params, the state, or `act.t_ns`.
+        `inputs` holds what arrived since this node's previous step; `act.t_ns` is
+        the only time. The outputs are written after the step, stamped `act.t_ns`.
         """

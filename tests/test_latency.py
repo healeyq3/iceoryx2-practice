@@ -11,7 +11,7 @@ import pytest
 
 from larry.runtime.latency import request_prompt_timers
 
-WAIT_NS = 50_000_000  # a 50 ms wait: macOS coalescing makes it about 4 ms late by default
+WAIT_NS = 50_000_000  # a 50 ms wait: macOS coalescing makes it 4 to 10 ms late by default
 
 
 def median_overshoot_ns(waits: int = 10) -> float:
@@ -22,9 +22,9 @@ def median_overshoot_ns(waits: int = 10) -> float:
         _guard = ws.attach_notification_fd(iox2.FileDescriptor.non_owning_new(r))
         late: list[int] = []
         for _ in range(waits):
-            t = time.monotonic_ns()
+            t_ns = time.monotonic_ns()
             _ = ws.wait_and_process_with_timeout(iox2.Duration.from_nanos(WAIT_NS))
-            late.append(time.monotonic_ns() - t - WAIT_NS)
+            late.append(time.monotonic_ns() - t_ns - WAIT_NS)
         return statistics.median(late)
     finally:
         os.close(r)
@@ -40,9 +40,10 @@ def test_the_lowest_latency_tier_bounds_how_late_a_timed_wait_returns() -> None:
         request_prompt_timers()
         result.extend((before, median_overshoot_ns()))
 
-    t = threading.Thread(target=run)
-    t.start()
-    t.join()
+    thread = threading.Thread(target=run)
+    thread.start()
+    thread.join()
     before, after = result
-    assert after < 2_000_000, f"median {after / 1e6:.2f} ms late with tier 0 (measured about 1.05 ms)"
-    assert after < before, (before, after)
+    # How late depends on the power state (macOS coalesces more on battery), so the
+    # check is relative. Measured: on AC 4 -> 1.05 ms, on battery 10 -> 2.0 ms.
+    assert after <= before / 2, f"median {before / 1e6:.2f} ms late by default, {after / 1e6:.2f} ms with tier 0"

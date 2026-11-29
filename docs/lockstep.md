@@ -87,9 +87,9 @@ A node that does not step keeps its state.
 | Trigger | Fires at |
 |---|---|
 | (always) | $t_0$, once (`Start`) |
-| `Every(h, offset)` | $t_0 + \mathrm{offset} + j h$, for $j = 0, 1, \ldots$ |
+| `Every(period_ns = h, offset_ns)` | $t_0 + \mathrm{offset} + j h$, for $j = 0, 1, \ldots$ |
 | `OnWrite(p)` | the time $t$ of each write to input $p$ |
-| `Deadline(p, d)` | $t + d$, with $t$ the last write to $p$ (or $t_0$), if no new write comes first |
+| `Deadline(p, timeout_ns = d)` | $t + d$, with $t$ the last write to $p$ (or $t_0$), if no new write comes first |
 | `WakeAt` | the time $w > t_k$ that node $i$ asked for in its last step |
 
 **Zero delay.** A write stamped $t$ triggers its readers at the same $t$.

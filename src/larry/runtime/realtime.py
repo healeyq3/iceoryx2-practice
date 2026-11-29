@@ -2,8 +2,8 @@
 
     loop:
         sleep until an input is notified, the next trigger time, or shutdown   (waiter)
-        now = clock.now()
-        every notified input: written at now        (the receive time: t of the write's reader)
+        now = clock.now_ns()
+        every notified input: written at now        (the receive time: t_ns of the write's reader)
         act = schedule.take(now)                    (None: woken for a Deadline re-arm only)
         step, then commit at once                   (no other node in this process to wait for)
 
@@ -11,7 +11,7 @@ The Schedule is the one the sim conductor uses (larry.core.triggers), so "due"
 means the same in both. What differs is only where the times come from:
 the clock here, the conductor in sim.
 
-`lag` = clock.now() at the step minus act.t. For timer causes it shows how
+`lag_ns` = clock.now_ns() at the step minus act.t_ns. For timer causes it shows how
 late the loop ran; the largest value is kept in RealTimeStats.
 """
 
@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import final
 
-from larry.core.clock import AbstractClock, Duration, Shutdown
+from larry.core.clock import AbstractClock, Shutdown
 from larry.runtime.runner import NodeRunner
 from larry.runtime.transport import AbstractWaiter
 from larry.core.triggers import Schedule
@@ -34,8 +34,8 @@ class RealTimeStats:
     """Steps taken (one per activation)."""
     missed_ticks: int = 0
     """Timer ticks skipped because the loop was late by more than a period (from the Schedule)."""
-    max_lag: Duration = 0
-    """The largest clock.now() - act.t at a step: how late the loop ran, at worst."""
+    max_lag_ns: int = 0
+    """The largest clock.now_ns() - act.t_ns at a step: how late the loop ran, at worst."""
 
 
 def run_realtime(
@@ -50,12 +50,12 @@ def run_realtime(
     """Run one node in real time, in this process, until shutdown (or until `stop(stats)` is true).
 
     Called by the node process (`larry.runtime.proc`) in real-time mode, once per process.
-    t0 is `clock.now()` at the call: the Start activation and the timer phases count from it.
+    t0_ns is `clock.now_ns()` at the call: the Start activation and the timer phases count from it.
 
     Args:
         runner: the node, not yet stepped.
         waiter: blocks on the iceoryx2 WaitSet; it watches the services in `ports_of` and the shutdown signal.
-        clock: the source of t for every step (monotonic; the node never reads it).
+        clock: the source of t_ns for every step (monotonic; the node never reads it).
         shutdown: set by the signal handler; checked once per pass.
         ports_of: watched service name -> the node's input ports on it that have an OnWrite or
             Deadline trigger. One service can feed more than one port (a client's RequestOut and ReplyIn).
@@ -65,12 +65,12 @@ def run_realtime(
         The stats of the run.
     """
     stats = RealTimeStats()
-    schedule = Schedule.of(runner.instance.triggers, clock.now())
+    schedule = Schedule.of(runner.instance.triggers, clock.now_ns())
     while not shutdown.requested and not (stop is not None and stop(stats)):
         # Sleep until a watched input is notified, or the next timer or deadline is due.
-        next_due = schedule.next_time()
-        notified = waiter.wait(None if next_due is None else next_due - clock.now())
-        now = clock.now()
+        next_due = schedule.next_ns()
+        notified = waiter.wait(None if next_due is None else next_due - clock.now_ns())
+        now = clock.now_ns()
         # A notified input counts as written at the receive time.
         for service in sorted(notified):
             for port in ports_of[service]:
@@ -78,9 +78,9 @@ def run_realtime(
         act = schedule.take(now)
         if act is None:  # woken early (a spurious wake, or a write that only re-armed a Deadline)
             continue
-        stats.max_lag = max(stats.max_lag, clock.now() - act.t)
+        stats.max_lag_ns = max(stats.max_lag_ns, clock.now_ns() - act.t_ns)
         runner.step(act)
-        schedule.wake_at(runner.commit().wake_at)
+        schedule.wake_at(runner.commit().wake_at_ns)
         stats.steps += 1
         stats.missed_ticks = schedule.missed_ticks
     return stats

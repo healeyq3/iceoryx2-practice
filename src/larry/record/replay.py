@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, final
 
+from larry.core.clock import NS_PER_S
 from larry.system.config import ConfigError, merge, resolve
 from larry.record.recording import Json, Recording, decode_inputs, decode_value, encode_outputs
 
@@ -35,7 +36,7 @@ class Difference:
 
     step: int
     """The index of the step in the recording (0: the first)."""
-    t: int
+    t_ns: int
     """Nanoseconds since the recording's first step."""
     port: str
     """The output field that differs (a port, or the WakeAt field)."""
@@ -71,7 +72,7 @@ def replay(rec: Recording, params: dict[str, Any] | None = None) -> ReplayResult
         raise ConfigError(f"{rec.node}: message layouts changed since recording: {changed}; the recorded bytes cannot be read")
     instance = resolved.graph.instance(rec.node)
     node = instance.make()
-    t0 = rec.steps[0][0].t if rec.steps else 0
+    t0_ns = rec.steps[0][0].t_ns if rec.steps else 0
     for k, (act, inputs, recorded) in enumerate(rec.steps):
         outputs = node.step(decode_inputs(instance, inputs), act)
         replayed = encode_outputs(instance, outputs)
@@ -83,7 +84,7 @@ def replay(rec: Recording, params: dict[str, Any] | None = None) -> ReplayResult
                     """The value decoded by its spec, as a repr (the WakeAt field: as is)."""
                     return repr(j if spec is None else decode_value(spec, j))
 
-                return ReplayResult(rec.node, k + 1, Difference(k, act.t - t0, port, show(recorded[port]), show(replayed[port])))
+                return ReplayResult(rec.node, k + 1, Difference(k, act.t_ns - t0_ns, port, show(recorded[port]), show(replayed[port])))
     return ReplayResult(rec.node, len(rec.steps), None)
 
 
@@ -128,7 +129,7 @@ def main(argv: list[str] | None = None) -> None:
             print(f"{rec.node:18s} {result.steps:6d} steps  identical")
             continue
         failed += 1
-        print(f"{rec.node:18s} differs at step {diff.step} (t={diff.t / 1e9:.3f}s), port {diff.port!r}:")
+        print(f"{rec.node:18s} differs at step {diff.step} (t={diff.t_ns / NS_PER_S:.3f} s), port {diff.port!r}:")
         print(f"    recorded {diff.recorded[:240]}")
         print(f"    replayed {diff.replayed[:240]}")
     sys.exit(1 if failed and not changes else 0)

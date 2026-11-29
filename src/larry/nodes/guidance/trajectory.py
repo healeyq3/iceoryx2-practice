@@ -20,7 +20,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Annotated, final, override
 
-from larry.core.clock import Time, seconds
+from larry.core.clock import ns_from_s
 from larry.nodes.guidance.geometry import Vec, distance, vec
 from larry.messages import Guidance, Header, Mission, Obstacle, Path, VehicleState
 from larry.core.node import AbstractNode
@@ -113,26 +113,26 @@ class Trajectory(AbstractNode[Params, Inputs, Outputs]):
 
     @override
     def triggers(self) -> Triggers:
-        return (Every(seconds(1.0 / self.params.rate_hz)),)
+        return (Every(ns_from_s(1.0 / self.params.rate_hz)),)
 
     @override
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
-        v = self.setpoint(inputs, act.t)
-        return Outputs(() if v is None else (Guidance(Header(act.t), v),))
+        v = self.setpoint(inputs, act.t_ns)
+        return Outputs(() if v is None else (Guidance(Header(act.t_ns), v),))
 
-    def setpoint(self, inputs: Inputs, t: Time) -> Vec | None:
-        """The velocity setpoint at t (m/s). None: no authority, write nothing. (0, 0): hold."""
+    def setpoint(self, inputs: Inputs, t_ns: int) -> Vec | None:
+        """The velocity setpoint at t_ns (m/s). None: no authority, write nothing. (0, 0): hold."""
         mission, path, vehicle, obstacle = inputs.mission.value, inputs.path.value, inputs.vehicle_state.value, inputs.obstacle.value
         if mission is None or not has_authority(mission.phase):
             return None
-        if vehicle is None or not self.fresh(vehicle.header.stamp_ns, t) or path is None or not path.valid:
+        if vehicle is None or not self.fresh(vehicle.header.stamp_ns, t_ns) or path is None or not path.valid:
             return (0.0, 0.0)  # hold
         position, goal = vec(vehicle.position), vec(path.goal)
         direction = along(vec(path.start), goal, position, self.params.lookahead_m)
         speed = speed_to(distance(position, goal), self.params.cruise_mps, self.params.decel_mps2, self.params.approach_gain_per_s)
-        ahead = obstacle.distance_m if obstacle is not None and self.fresh(obstacle.header.stamp_ns, t) else math.nan
+        ahead = obstacle.distance_m if obstacle is not None and self.fresh(obstacle.header.stamp_ns, t_ns) else math.nan
         return limit_forward((direction[0] * speed, direction[1] * speed), ahead, self.params.obstacle_margin_m, self.params.obstacle_decel_mps2)
 
-    def fresh(self, stamp: Time, t: Time) -> bool:
-        """Is a message stamped `stamp` at most `max_age_s` old at t?"""
-        return t - stamp <= seconds(self.params.max_age_s)
+    def fresh(self, stamp_ns: int, t_ns: int) -> bool:
+        """Is a message stamped `stamp_ns` at most `max_age_s` old at t_ns?"""
+        return t_ns - stamp_ns <= ns_from_s(self.params.max_age_s)

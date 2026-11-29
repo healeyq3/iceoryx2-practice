@@ -37,7 +37,7 @@ Not used yet: `DISTANCE_SENSOR` and `OBSTACLE_DISTANCE`. The ultrasonic sensor a
 - **Task location.** `LARRY_CMD_TASK` puts the location in `param5` and `param6` (x, y), as MAVLink commands do with positions.
 - **Guidance** is SET_POSITION_TARGET_LOCAL_NED with a velocity-only `type_mask` in `MAV_FRAME_LOCAL_NED`. The receiver rejects any other mask.
 - **Frame.** larry's local frame is MAVLink LOCAL_NED without z: x north/forward, y east/right. `VehicleState` and `Guidance` map directly.
-- **Time.** `Header.stamp_ns` ↔ `time_boot_ms`: milliseconds, uint32. The receiver undoes the wrap at 49.7 days with its own `t` (`codec.from_ms`). This assumes one clock for both sides (one host, or sim time). Across computers this needs TIMESYNC (`enhancements.md` E-13). COMMAND_LONG has no time field: a received command is stamped with the receive time.
+- **Time.** `Header.stamp_ns` ↔ `time_boot_ms`: milliseconds, uint32. The receiver undoes the wrap at 49.7 days with its own `t_ns` (`codec.from_ms`). This assumes one clock for both sides (one host, or sim time). Across computers this needs TIMESYNC (`enhancements.md` E-13). COMMAND_LONG has no time field: a received command is stamped with the receive time.
 - **Ids.** MU = system 1, component ONBOARD_COMPUTER. Control unit = system 2, AUTOPILOT1. Operator = system 255, MISSIONPLANNER.
 
 ## 3 Link protocols

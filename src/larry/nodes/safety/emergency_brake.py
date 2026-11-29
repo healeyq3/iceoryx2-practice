@@ -1,7 +1,7 @@
 """Emergency brake (R-F-04): brake when an obstacle is too close, or the sensor goes silent.
 
 Triggers: every ultrasonic sample (OnWrite), and a Deadline on the same input.
-So the brake reacts at the sample's own time t, with no period in between
+So the brake reacts at the sample's own time t_ns, with no period in between
 (R-N-02: sample -> brake command within one sensor period).
 
 - A sample below `threshold_m`: brake, and raise Alarm.OBSTACLE_TOO_CLOSE.
@@ -15,7 +15,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Annotated, final, override
 
-from larry.core.clock import seconds
+from larry.core.clock import ns_from_s
 from larry.messages import Alarm, BrakeCommand, Distance, Header
 from larry.core.node import AbstractNode
 from larry.core.ports import EventOut, StreamIn, StreamOut
@@ -64,7 +64,7 @@ class EmergencyBrake(AbstractNode[Params, Inputs, Outputs]):
 
     @override
     def triggers(self) -> Triggers:
-        return (OnWrite("distance"), Deadline("distance", seconds(self.params.timeout_s)))
+        return (OnWrite("distance"), Deadline("distance", ns_from_s(self.params.timeout_s)))
 
     @override
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
@@ -75,8 +75,8 @@ class EmergencyBrake(AbstractNode[Params, Inputs, Outputs]):
         close = [d.distance_m for d in inputs.distance if d.distance_m < self.params.threshold_m]
         if close:
             self.engaged = True
-            return Outputs((BrakeCommand(Header(act.t), True, close[0]),), frozenset({Alarm.OBSTACLE_TOO_CLOSE}))
+            return Outputs((BrakeCommand(Header(act.t_ns), True, close[0]),), frozenset({Alarm.OBSTACLE_TOO_CLOSE}))
         if act.missed("distance") and was_seen:
             self.engaged = True
-            return Outputs((BrakeCommand(Header(act.t), True, math.nan),))
+            return Outputs((BrakeCommand(Header(act.t_ns), True, math.nan),))
         return Outputs()

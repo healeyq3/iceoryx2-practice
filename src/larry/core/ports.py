@@ -22,7 +22,7 @@ yet seen by this node.
 | Request | server: RequestIn[Q, R] -> tuple[Incoming[Q], ...] | server: ReplyOut[R] -> tuple[Reply[R], ...] |
 |         | client: ReplyIn[R] -> tuple[Response[R], ...]  | client: RequestOut[Q] -> tuple[Outgoing[Q], ...] |
 
-And one output that is not a port: `WakeAt() -> Time | None`, the node's
+And one output that is not a port: `WakeAt() -> int | None`, the node's
 request to be woken (larry.core.triggers).
 
 Semantics every transport provides:
@@ -46,7 +46,6 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Annotated, Any, Final, final, get_args, get_origin, get_type_hints
 
-from larry.core.clock import Time
 from larry.core.message import Message
 
 MAX_DEPTH: Final = 64
@@ -64,14 +63,14 @@ class Latest[M: Message]:
     The runner (larry.runtime.runner) builds one per State input on each step.
     A State keeps only its last write, so a reader sees the latest value even if
     it started after the write.
-    `value` and `t` are None together, and only before the first write to the
+    `value` and `t_ns` are None together, and only before the first write to the
     service. This happens at `Start` (the writer has not stepped yet), and on an
     `external` service before its driver writes. Handle None in the node.
     """
 
     value: M | None
     """The latest value written (None: never written)."""
-    t: Time | None
+    t_ns: int | None
     """Write time of `value`: the writer's step time (None: never written)."""
     changed: bool
     """True if written since this node's previous step.
@@ -263,7 +262,7 @@ class ReplyIn[R: Message]:
 class WakeAt:
     """Marks the Outputs field that holds the node's wake-up request. Not a port.
 
-    Field type `Time | None`. A time w asks for one step at w, with cause `Woke`
+    Field type `int | None`. A time w asks for one step at w, with cause `Woke`
     (larry.core.triggers). None asks for nothing. Each step replaces the previous
     request, so None also cancels it. w must be after the step time (the runner checks this).
     No data moves and no service is wired. The runner reads the field after

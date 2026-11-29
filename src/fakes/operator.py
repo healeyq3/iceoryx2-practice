@@ -8,10 +8,9 @@ with TEMPORARILY_REJECTED ("valid later", docs/mission.md §3) does not end the 
 
 from dataclasses import dataclass, field
 
-from larry.core.clock import Time
 from larry.mavlink import dialect
 from larry.mavlink.codec import MISSION_UNIT, OPERATOR, MavMessage, pack, unpack
-from larry.core.clock import seconds
+from larry.core.clock import ns_from_s
 from larry.mavlink.reliable import Outbox
 from larry.mavlink.translate import CommandAck, LarryStatus, LocalPosition, command_id, heartbeat, operator_params
 from larry.messages import Header, MavlinkFrame, OperatorCommand, OperatorCommandKind
@@ -73,9 +72,9 @@ class OperatorState:
 
 
 def step(
-    state: OperatorState, frames: tuple[MavlinkFrame, ...], orders: list[Order], t: Time, *, retry_s: float, beat: bool
+    state: OperatorState, frames: tuple[MavlinkFrame, ...], orders: list[Order], t_ns: int, *, retry_s: float, beat: bool
 ) -> tuple[OperatorState, tuple[MavlinkFrame, ...], list[str]]:
-    """One step of the operator's link at t.
+    """One step of the operator's link at t_ns.
 
     Reads acks and telemetry from `frames`, submits `orders`, and sends what
     the outbox has due (new commands and retries), plus a HEARTBEAT if `beat`.
@@ -105,16 +104,16 @@ def step(
             events.append(f"state: x={m.x:.2f} y={m.y:.2f} vx={m.vx:.2f} vy={m.vy:.2f}")
 
     for order in orders:
-        cmd = OperatorCommand(Header(t), 0, order.kind, order.target)  # ID 0: the outbox assigns the real one
-        outbox, cid = outbox.submit(*operator_params(cmd), t)
+        cmd = OperatorCommand(Header(t_ns), 0, order.kind, order.target)  # ID 0: the outbox assigns the real one
+        outbox, cid = outbox.submit(*operator_params(cmd), t_ns)
         sent = (*sent, (cid, order.kind.name))[-64:]
         events.append(f"send #{cid} {order.kind.name}")
 
-    outbox, send = outbox.due(t, seconds(retry_s), MISSION_UNIT)
+    outbox, send = outbox.due(t_ns, ns_from_s(retry_s), MISSION_UNIT)
     retries = [m for m in send if m.confirmation > 0]
     events += [f"retry #{command_id(m)} (attempt {m.confirmation + 1})" for m in retries]
     out: list[MavMessage] = list(send)
     if beat:
         out.append(heartbeat(dialect.MAV_TYPE_GCS))
-    seq, frames_out = pack(out, OPERATOR, state.seq, t)
+    seq, frames_out = pack(out, OPERATOR, state.seq, t_ns)
     return OperatorState(seq, outbox, sent), frames_out, events

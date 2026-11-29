@@ -12,7 +12,7 @@ period, and WakeAt for the next script entry or retry.
 from dataclasses import dataclass, field
 from typing import Annotated, final, override
 
-from larry.core.clock import Time, seconds
+from larry.core.clock import ns_from_s
 from larry.messages import MavlinkFrame
 from larry.core.node import AbstractNode
 from larry.mavlink.codec import LINK_DEPTH
@@ -35,7 +35,7 @@ class Inputs:
 class Outputs:
     uplink: Annotated[tuple[MavlinkFrame, ...], StreamOut(MavlinkFrame)] = ()
     """Frames to the mission unit: commands, retries, heartbeats."""
-    wake: Annotated[Time | None, WakeAt()] = None
+    wake_ns: Annotated[int | None, WakeAt()] = None
     """The next script entry or retry, whichever is first. None: neither."""
 
 
@@ -62,7 +62,7 @@ class FakeOperator(AbstractNode[Params, Inputs, Outputs]):
     # --- state ---
     link: OperatorState = field(default_factory=OperatorState, init=False)
     """The operator's end of the link (fakes.operator)."""
-    start: Time = field(default=0, init=False)
+    start_ns: int = field(default=0, init=False)
     """t0; script times are relative to it."""
     next_order: int = field(default=0, init=False)
     """Index into the script of the next order to send."""
@@ -72,20 +72,20 @@ class FakeOperator(AbstractNode[Params, Inputs, Outputs]):
 
     @override
     def triggers(self) -> Triggers:
-        return (OnWrite("downlink"), Every(seconds(self.params.heartbeat_s), "heartbeat"))
+        return (OnWrite("downlink"), Every(ns_from_s(self.params.heartbeat_s), "heartbeat"))
 
     @override
     def step(self, inputs: Inputs, act: Activation, /) -> Outputs:
-        t = act.t
+        t_ns = act.t_ns
         if act.started:
-            self.start = t
+            self.start_ns = t_ns
         script = parse_script(self.params.script)
-        due = [order for at, order in script[self.next_order :] if self.start + seconds(at) <= t]
-        self.link, frames, _events = step(self.link, inputs.downlink, due, t, retry_s=self.params.retry_s, beat=act.ticked("heartbeat"))
+        due = [order for at, order in script[self.next_order :] if self.start_ns + ns_from_s(at) <= t_ns]
+        self.link, frames, _events = step(self.link, inputs.downlink, due, t_ns, retry_s=self.params.retry_s, beat=act.ticked("heartbeat"))
         self.next_order += len(due)
-        wakes = [p.due for p in self.link.outbox.pending if p.due > t]
+        wakes_ns = [p.due_ns for p in self.link.outbox.pending if p.due_ns > t_ns]
         if self.next_order < len(script):
-            wakes.append(self.start + seconds(script[self.next_order][0]))
-        wake = min(wakes, default=None)
-        # WakeAt must lie in the future; a time at or before t would be due again at once.
-        return Outputs(frames, wake if wake is not None and wake > t else None)
+            wakes_ns.append(self.start_ns + ns_from_s(script[self.next_order][0]))
+        wake_ns = min(wakes_ns, default=None)
+        # WakeAt must lie in the future; a time at or before t_ns would be due again at once.
+        return Outputs(frames, wake_ns if wake_ns is not None and wake_ns > t_ns else None)

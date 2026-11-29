@@ -59,5 +59,5 @@ class StraightLinePlanner(AbstractNode[NoParams, Inputs, Outputs]):
             return Outputs()
         self.goal = goal
         if goal is None or vehicle is None:
-            return Outputs(Path(Header(act.t), False, (0.0, 0.0), (0.0, 0.0)))
-        return Outputs(Path(Header(act.t), True, vec(vehicle.position), goal))
+            return Outputs(Path(Header(act.t_ns), False, (0.0, 0.0), (0.0, 0.0)))
+        return Outputs(Path(Header(act.t_ns), True, vec(vehicle.position), goal))

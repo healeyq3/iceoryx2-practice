@@ -2,7 +2,7 @@
 
     runner = NodeRunner(instance, transport)
     runner.step(activation)      # read inputs, step the node, hold the outputs
-    report = runner.commit()     # write the held outputs (stamped act.t), notify
+    report = runner.commit()     # write the held outputs (stamped act.t_ns), notify
 
 Two phases, because the sim conductor needs them (larry.runtime.sim): every node of
 a wave reads before any node of that wave writes. The real-time loop
@@ -23,7 +23,6 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, final
 
-from larry.core.clock import Time
 from larry.system.graph import Instance
 from larry.core.message import Message
 from larry.core.ports import (
@@ -56,14 +55,14 @@ class ContractError(RuntimeError):
 class Commit:
     """What one commit did, without the data: returned by `NodeRunner.commit`.
 
-    The sim conductor uses it to find the next wave; the real-time loop uses only `wake_at`.
+    The sim conductor uses it to find the next wave; the real-time loop uses only `wake_at_ns`.
     """
 
     written: frozenset[str]
     """Output ports written in this commit (a `None` State output or an empty tuple is not a write)."""
     replied_to: frozenset[str]
     """Clients (instance names) that got a reply. A ReplyIn reader triggers only if it is one of them."""
-    wake_at: Time | None
+    wake_at_ns: int | None
     """The node's WakeAt output for this step (None: no wakeup requested)."""
 
 
@@ -75,7 +74,7 @@ class StepRecord:
     node: str
     """The instance name."""
     act: Activation
-    """Why the node stepped, and at which t."""
+    """Why the node stepped, and at which t_ns."""
     inputs: Any
     """The node's Inputs dataclass, as given to `step`."""
     outputs: Any
@@ -108,7 +107,7 @@ class NodeRunner:
       RequestIn, a client for RequestOut).
     - `step(act)` reads every input port, builds the Inputs dataclass, calls
       `node.step(inputs, act)`, and holds the outputs.
-    - `commit()` writes the held outputs, stamped `act.t`, and returns a `Commit`.
+    - `commit()` writes the held outputs, stamped `act.t_ns`, and returns a `Commit`.
 
     Who calls it: the real-time loop (`run_realtime`) calls step then commit at once.
     The sim conductor (`larry.runtime.sim`) calls step on every node of a wave, then
@@ -128,9 +127,9 @@ class NodeRunner:
         # input port -> a function that reads the port now and returns the value of that
         # Inputs field (a tuple of messages, a Latest, a frozenset of event ids, ...).
         self._read: dict[str, Callable[[], object]] = {}
-        # output port -> a function that writes that Outputs field, stamped t, and
+        # output port -> a function that writes that Outputs field, stamped t_ns, and
         # returns whether anything was written (None and empty tuples write nothing).
-        self._write: dict[str, Callable[[Time, Any], bool]] = {}
+        self._write: dict[str, Callable[[int, Any], bool]] = {}
         self._wake_field = wake_at_field(instance.node_type.outputs)  # the WakeAt field name, if any
         self._held: tuple[Activation, Any] | None = None  # (act, outputs) between step and commit
         self._on_step = on_step
@@ -196,7 +195,7 @@ class NodeRunner:
     def commit(self) -> Commit:
         """Write the outputs held by the last `step`, stamped with its time, and report what was written.
 
-        Raises ContractError if a request taken in that step got no reply, or WakeAt is not after act.t.
+        Raises ContractError if a request taken in that step got no reply, or WakeAt is not after act.t_ns.
         """
         if self._held is None:
             raise RuntimeError(f"{self.name}: commit without a step")
@@ -205,15 +204,15 @@ class NodeRunner:
         written: set[str] = set()
         self._replied = set()
         for port, write in self._write.items():
-            if write(act.t, getattr(outputs, port)):
+            if write(act.t_ns, getattr(outputs, port)):
                 written.add(port)
         for port, open_ids in self._open.items():
             if open_ids:
                 raise ContractError(f"{self.name}.{port}: requests {sorted(open_ids)} got no reply in the step that received them")
-        wake: Time | None = getattr(outputs, self._wake_field) if self._wake_field else None
-        if wake is not None and wake <= act.t:
-            raise ContractError(f"{self.name}: WakeAt {wake} is not after the step time {act.t}")
-        return Commit(frozenset(written), frozenset(self._replied), wake)
+        wake_at_ns: int | None = getattr(outputs, self._wake_field) if self._wake_field else None
+        if wake_at_ns is not None and wake_at_ns <= act.t_ns:
+            raise ContractError(f"{self.name}: WakeAt {wake_at_ns} is not after the step time {act.t_ns}")
+        return Commit(frozenset(written), frozenset(self._replied), wake_at_ns)
 
     # --- adapters between node values and endpoints ---
 
@@ -227,7 +226,7 @@ class NodeRunner:
                 return Latest(None, None, False)
             changed = stored.seq != last[0]
             last[0] = stored.seq
-            return Latest(stored.value, stored.t, changed)
+            return Latest(stored.value, stored.t_ns, changed)
 
         return latest
 
@@ -241,10 +240,10 @@ class NodeRunner:
 
         return take
 
-    def _replies(self, server: AbstractServer[Any, Any]) -> Callable[[Time, Any], bool]:
+    def _replies(self, server: AbstractServer[Any, Any]) -> Callable[[int, Any], bool]:
         """Send each Reply through the server, after checking it answers an open request of this step."""
 
-        def write(t: Time, replies: tuple[Reply[Any], ...]) -> bool:
+        def write(t_ns: int, replies: tuple[Reply[Any], ...]) -> bool:
             for r in replies:
                 for port, open_ids in self._open.items():
                     if r.to in open_ids:
@@ -252,21 +251,21 @@ class NodeRunner:
                         break
                 else:
                     raise ContractError(f"{self.name}: reply to {r.to}, which is not a request of this step (or was answered)")
-                server.reply(t, r.to, r.response)
+                server.reply(t_ns, r.to, r.response)
                 self._replied.add(r.to.client)
             return bool(replies)
 
         return write
 
-    def _sends(self, port: str, client: AbstractClient[Any, Any]) -> Callable[[Time, Any], bool]:
+    def _sends(self, port: str, client: AbstractClient[Any, Any]) -> Callable[[int, Any], bool]:
         """Send each Outgoing request through the client, after checking its seq increases."""
 
-        def write(t: Time, requests: tuple[Outgoing[Any], ...]) -> bool:
+        def write(t_ns: int, requests: tuple[Outgoing[Any], ...]) -> bool:
             for r in requests:
                 if r.seq <= self._last_seq.get(port, 0):
                     raise ContractError(f"{self.name}.{port}: seq {r.seq} does not increase (last {self._last_seq.get(port, 0)})")
                 self._last_seq[port] = r.seq
-                client.send(t, r.seq, r.request)
+                client.send(t_ns, r.seq, r.request)
             return bool(requests)
 
         return write
@@ -275,33 +274,33 @@ class NodeRunner:
 # --- adapters from one Outputs field to endpoint writes; each returns "something was written" ---
 
 
-def _each(write: Callable[[Time, Any], None]) -> Callable[[Time, Any], bool]:
+def _each(write: Callable[[int, Any], None]) -> Callable[[int, Any], bool]:
     """Stream output: write every message of the tuple, in order."""
-    def write_all(t: Time, msgs: tuple[Any, ...]) -> bool:
+    def write_all(t_ns: int, msgs: tuple[Any, ...]) -> bool:
         for m in msgs:
-            write(t, m)
+            write(t_ns, m)
         return bool(msgs)
 
     return write_all
 
 
-def _optional(write: Callable[[Time, Any], None]) -> Callable[[Time, Any], bool]:
+def _optional(write: Callable[[int, Any], None]) -> Callable[[int, Any], bool]:
     """State output: None means "no change this step", so nothing is written."""
-    def write_if(t: Time, value: object) -> bool:
+    def write_if(t_ns: int, value: object) -> bool:
         if value is None:
             return False
-        write(t, value)
+        write(t_ns, value)
         return True
 
     return write_if
 
 
-def _event_set(write: Callable[[Time, frozenset[int]], None]) -> Callable[[Time, Any], bool]:
+def _event_set(write: Callable[[int, frozenset[int]], None]) -> Callable[[int, Any], bool]:
     """Event output: write the enum members as plain ints (the transport has no enum types)."""
-    def write_ids(t: Time, ids: frozenset[IntEnum]) -> bool:
+    def write_ids(t_ns: int, ids: frozenset[IntEnum]) -> bool:
         if not ids:
             return False
-        write(t, frozenset(int(i) for i in ids))
+        write(t_ns, frozenset(int(i) for i in ids))
         return True
 
     return write_ids

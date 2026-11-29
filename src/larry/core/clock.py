@@ -2,10 +2,10 @@
 
 Decision logic never reads a clock (docs/about-larry.md, R-N-03). The real-time
 loop (larry.runtime.realtime) gets an `AbstractClock` injected and passes the
-step time `t` into the logic. The sim conductor (larry.runtime.sim) needs no
+step time `t_ns` into the logic. The sim conductor (larry.runtime.sim) needs no
 clock: its time is logical.
 
-All times are integer nanoseconds (`Time`, `Duration`).
+All times are integer nanoseconds, named `..._ns` (see below).
 
 - `MonotonicClock`: real time (CLOCK_MONOTONIC), for normal runs.
 - `ManualClock`: time moves only when told to. Tests and, later, sim/replay.
@@ -26,26 +26,19 @@ from typing import final, override
 
 from larry.core.abstract import Module
 
-# Explicit type alias (PEP 695). An alias is only a name: the type checker treats
-# Time and int as the same type. Integer nanoseconds so step times compare
-# exactly (bit-for-bit replay); floats would accumulate rounding error.
-type Time = int
-"""A point in time: integer nanoseconds since the clock's epoch.
-
-The epoch is arbitrary but fixed per clock. In sim it is the conductor's t0
-(usually 0). In real time it is CLOCK_MONOTONIC's epoch (about the host's boot).
-Compare times only within one run.
-"""
-
-type Duration = int
-"""A length of time: integer nanoseconds. Build one from seconds with `seconds()`."""
+# Every time in the repo is an `int` of nanoseconds, and its name ends in `_ns`
+# (`t_ns`, `period_ns`, `now_ns()`); seconds are `float` and end in `_s` (config
+# params). Integer nanoseconds so step times compare exactly (bit-for-bit replay);
+# floats would accumulate rounding error. The epoch is arbitrary but fixed per
+# clock: in sim the conductor's t0_ns (usually 0); in real time CLOCK_MONOTONIC's
+# (about the host's boot). Compare times only within one run.
 
 NS_PER_S = 1_000_000_000
 """Nanoseconds per second."""
 
 
-def seconds(s: float) -> Duration:
-    """Seconds (a config value) -> nanoseconds."""
+def ns_from_s(s: float) -> int:
+    """Seconds (a config value, `..._s`) -> integer nanoseconds."""
     return round(s * NS_PER_S)
 
 
@@ -55,12 +48,12 @@ class AbstractClock(Module, abc.ABC):
     __slots__ = ()
 
     @abc.abstractmethod
-    def now(self) -> Time:
+    def now_ns(self) -> int:
         """The current time of this clock, in nanoseconds since its epoch."""
 
     @abc.abstractmethod
-    def sleep_until(self, t: Time) -> None:
-        """Return at or after time `t`. Return at once if `t` is not in the future."""
+    def sleep_until(self, t_ns: int) -> None:
+        """Return at or after time `t_ns`. Return at once if `t_ns` is not in the future."""
 
 
 @final
@@ -126,7 +119,7 @@ class MonotonicClock(AbstractClock):
     """Real time from CLOCK_MONOTONIC (unaffected by wall-clock jumps).
 
     Python has no portable absolute-deadline sleep, so `sleep_until` sleeps for
-    the remaining time, recomputed from `now()` on every call. Errors therefore
+    the remaining time, recomputed from `now_ns()` on every call. Errors therefore
     do not accumulate across steps.
     """
 
@@ -138,14 +131,14 @@ class MonotonicClock(AbstractClock):
         self._shutdown = shutdown
 
     @override
-    def now(self) -> Time:
+    def now_ns(self) -> int:
         """`time.monotonic_ns()`."""
         return time.monotonic_ns()
 
     @override
-    def sleep_until(self, t: Time) -> None:
-        """Sleep until `t`, or until shutdown is requested (if a `Shutdown` was given)."""
-        remaining_s = (t - self.now()) / NS_PER_S
+    def sleep_until(self, t_ns: int) -> None:
+        """Sleep until `t_ns`, or until shutdown is requested (if a `Shutdown` was given)."""
+        remaining_s = (t_ns - self.now_ns()) / NS_PER_S
         if remaining_s <= 0:
             return
         if self._shutdown is not None:
@@ -157,23 +150,23 @@ class MonotonicClock(AbstractClock):
 @final
 @dataclass(slots=True)
 class ManualClock(AbstractClock):
-    """Time moves only when told to. `sleep_until(t)` jumps to `t` instantly.
+    """Time moves only when told to. `sleep_until(t_ns)` jumps to `t_ns` instantly.
 
-    For tests: a test sets or advances `t` by hand, so time is exact and no test waits.
+    For tests: a test sets or advances `t_ns` by hand, so time is exact and no test waits.
     """
 
-    t: Time = 0
-    """The current time (ns). `now()` returns it."""
+    t_ns: int = 0
+    """The current time (ns). `now_ns()` returns it."""
 
     @override
-    def now(self) -> Time:
-        return self.t
+    def now_ns(self) -> int:
+        return self.t_ns
 
     @override
-    def sleep_until(self, t: Time) -> None:
-        if t > self.t:
-            self.t = t
+    def sleep_until(self, t_ns: int) -> None:
+        if t_ns > self.t_ns:
+            self.t_ns = t_ns
 
-    def advance(self, dt: Duration) -> None:
-        """Move time forward by `dt` nanoseconds."""
-        self.t += dt
+    def advance(self, dt_ns: int) -> None:
+        """Move time forward by `dt_ns` nanoseconds."""
+        self.t_ns += dt_ns
