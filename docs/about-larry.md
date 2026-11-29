@@ -107,6 +107,7 @@ Rates are toy defaults. Change them freely.
 - Every cross-component message carries its tick index.
   Each sender emits an end-of-tick marker on each link, also on ticks with no data.
   A receiver starts tick $k$ only when it has the tick $k-1$ marker from each upstream link.
+  Implemented in step 6: `lockstep.md` §6, `uv run python -m larry.run cosim`.
 - The lossy operator link is emulated with a seeded random generator, so lockstep runs stay reproducible.
 - Libraries: `pymavlink`. Common MAVLink messages where possible, plus a small custom dialect.
 

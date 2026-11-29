@@ -26,7 +26,8 @@ We need both properties:
   All of it is pure. The protocol state is frozen values in the node's state (`larry.mavlink.reliable`).
 - **The runner decides where a link service goes** (`larry.run.with_links`):
   - free-running (`node`, `group`, `launch`): `Routed` sends link services to `UdpLink` and everything else to iceoryx2;
-  - lockstep: link services stay on the in-process transport, so the MU, the control unit, the sim world and the operator run deterministically in one process.
+  - lockstep: link services stay on the in-process transport, so the MU, the control unit, the sim world and the operator run deterministically in one process;
+  - lockstep across processes (`cosim`): link services go to `LockstepUdpLink` (§6), the rest to `IoxLockstepTransport`.
 
   Either way, `Lossy` drops the writer's frames with a seeded generator.
 
@@ -38,7 +39,7 @@ So the I/O is in transports (`larry.transports.udp`, `larry.transports.link`), w
 - *Chosen:* translation and protocol in the node, bytes in the transport. The cost is one fixed-size `MavlinkFrame` message (296 bytes) and `[links]` in the config.
 
 **What this buys.**
-- The whole three-computer system runs in lockstep in one process, including the seeded loss on the operator link (`tests/test_mavlink.py`). The traces are identical on the memory, iceoryx2 and ZMQ transports.
+- The whole three-computer system runs in lockstep in one process, including the seeded loss on the operator link (`tests/test_mavlink.py`). The traces are identical on the memory, iceoryx2 and ZMQ transports, and across processes over iceoryx2 and UDP (`tests/test_cosim.py`).
 - Replay (step 8) records the frames on link services: exactly the bytes that arrived. The bridge then reruns bit for bit.
 - The datagrams are plain MAVLink. A real control unit or ground station can be on the other end of a `UdpLink`.
 
@@ -96,19 +97,23 @@ A service has exactly one writer. In lockstep the writes come in a fixed order, 
 In a free-running run the drop sequence is the same, but which message meets which drop depends on timing.
 The emulator sits on the writer side, so a free-running process applies the loss for the links it writes. The operator CLI applies it too.
 
-## 6 Not painting step 6 into a corner: lockstep across MAVLink
+## 6 Lockstep across MAVLink (step 6)
 
-Cross-process lockstep (step 6) needs, on every link (`about-larry.md` §7):
+Cross-process lockstep (`lockstep.md` §6) needs, on every link (`about-larry.md` §7):
 1. every message carries its tick index, and
 2. an end-of-tick marker per tick, also on ticks with no data, so a receiver knows that it has *all* of tick $k-1$.
 
-How this design carries both:
-- **The marker is a transport concern.** It is not the bridge's: the node never sees it, as with the ZMQ transport today (`TickSync.end_tick`). `UdpLink` would implement `TickSync`:
-  - after the tick's frames, it sends a `LARRY_TICK { uint64 tick; uint16 frames; }` message (a new dialect message id);
-  - the reader releases tick $k$'s frames only when the marker for $k$ has arrived and `frames` frames have been counted.
-- **The tick index** goes in that marker. `time_boot_ms` is not enough: it is milliseconds and wraps. Per-frame tick stamps are then unnecessary, because the marker brackets the frames.
-- **Lossy links in lockstep.** Emulated loss is applied *before* the frames reach the link (`Lossy` wraps the writer), and the marker counts only the frames that survived. So the real transport underneath must be reliable in lockstep mode: UDP on loopback in practice, or TCP. Real loss is detected by the MAVLink sequence number.
-- **Heartbeats and timeouts** are already functions of the tick time `t`, so they behave identically under a lockstep master.
+Implemented in `larry.transports.udp.LockstepUdpLink`, as the step-4 sketch proposed, with one addition (the stamp):
+- **The marker is a transport concern**, as with ZMQ and iceoryx2 (`TickSync.end_tick`). The bridge never sees it.
+  After the tick's frames, the writer sends `LARRY_TICK { uint64 tick; int64 stamp_ns; uint16 frames; }` (id 41002, from system 250, component SYSTEM_CONTROL).
+  The reader releases tick $k$'s frames when the marker for $k$ has arrived, and it checks that `frames` frames came before it.
+- **The tick index** is in the marker only. The marker brackets the frames, so frames need no per-frame stamp. `time_boot_ms` is not enough: it is milliseconds and wraps.
+- **The stamp (new).** A `MavlinkFrame` has a larry `Header` that the wire does not carry. Free-running, a frame off the wire has `stamp_ns = 0`. In lockstep that would make the reader's input differ from the in-process run, so the traces would not be equal. Every bridge stamps its frames with its tick time, so the marker carries that one stamp, and the reader restores it. A writer that stamps two frames of one tick differently gets `LockstepError`.
+- **Lossy links.** Emulated loss is applied *before* the frames reach the link (`Lossy` wraps the writer), and the marker counts only the frames that survived. So the real transport underneath must be reliable in lockstep: UDP on loopback. A real loss gives `LockstepError` (count mismatch or marker gap), never a silent difference.
+- **Heartbeats and timeouts** are functions of the tick time `t`, so they behave identically under the runner. Clock alignment (E-13) is exact in lockstep: every process uses the runner's $t_k$.
+- **A real peer** would see `LARRY_TICK` as an unknown message and ignore it. Only lockstep runs send it.
+
+Inside the mission unit, iceoryx2 carries the same information differently: the tick goes in the iceoryx2 user header of every sample, and the marker is a sample with `end = 1` (`larry.transports.iox.IoxLockstepTransport`).
 
 ## 7 Running
 
@@ -123,6 +128,10 @@ uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic
 # with an interactive operator instead of the scripted one (two terminals):
 uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic_sensor,control_unit,cu_link --exclude operator
 uv run python -m fakes.operator_cli -O configs/sim_mavlink.toml      # type: start_up, task 40 0, leave_base, ...
+
+# lockstep across processes: the same trace as the one-process run (compare the `trace` digests).
+# Vehicle (sim world + fake CU + its MAVLink side) in one process, every other node in its own:
+uv run python -m larry.run cosim -O configs/sim_mavlink.toml --ticks 250 --group ultrasonic_sensor,control_unit,cu_link --show mission.transitions
 
 # heartbeat loss, by hand: run the MU's control-unit bridge in its own terminal and stop it (Ctrl+C);
 # about 3 s later the vehicle makes a controlled stop.

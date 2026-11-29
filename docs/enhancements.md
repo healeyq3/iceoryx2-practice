@@ -48,18 +48,37 @@ A view costs the same for any size. A copy costs time proportional to size × re
 
 ## Timing
 
-### E-04 Brake latency vs lockstep (R-N-02)
+### E-04 Brake latency vs lockstep (R-N-02) (decided in step 6)
 
-**Now.** In lockstep (Jacobi form), each hop adds one tick. The sensor signals at tick $k$ and the brake acts at tick $k+1$: one full sensor period. R-N-02 requires *less* than one period.
+**Measured.** In lockstep (Jacobi form), each hop adds one tick. With `configs/sim.toml` the sim world raises the alarm at tick $k$, and the brake command is at $k+1$: its stamp is exactly one period $h$ (100 ms) after the sample's (`tests/test_sim.py::test_brake_latency_is_exactly_one_tick`). The cross-process run gives the same trace, so the same latency. The command acts at the fake control unit at $k+2$ and in the sim world at $k+3$; over MAVLink the bridge and the control unit's link side add two ticks. R-N-02 measures only sensor to brake *command*, so these hops do not count against it, but they show up in the stopping distance.
 
-In sim the brake reaches the vehicle later still. With `configs/sim.toml`, the brake command acts at the fake control unit at $k+2$ and in the sim world at $k+3$. Over MAVLink (`configs/sim_mavlink.toml`), the bridge and the control unit's link side add two more ticks. R-N-02 measures only sensor to brake *command*, so these hops do not count against it, but they show up in the stopping distance.
+So lockstep does not meet R-N-02 as written: "less than one sensor period".
 
-**Options.**
-- Run the brake at a higher rate than the sensor (multi-rate, `lockstep.md` §4).
-- Allow same-tick reads on selected edges (Gauss–Seidel on an acyclic subgraph).
-- Relax R-N-02.
+**Decision.** Keep previous-tick reads on every edge. Propose that R-N-02 reads "at most one sensor period" in lockstep. The requirement is the owner's: `open-questions.md` OQ-17. No code depends on the answer.
 
-**Trigger.** Step 6 (cross-process lockstep) design.
+**Rationale.**
+- One tick per hop makes lockstep deterministic for any graph, cycles included (sim → brake → control unit → sim). It also keeps the cross-process protocol simple: one barrier and one marker per link per tick (`lockstep.md` §6).
+- A same-tick edge, sensor → brake (Gauss–Seidel on that edge), needs an ordered sub-step inside the tick: the brake's process must wait for the sensor's tick-$k$ marker before it steps. Then the markers or the runner must know a topological order, and a cycle through that edge becomes an error.
+- One tick per hop is the model's upper bound for a hop. Free-running, the brake wakes at most one period after the sample (on average $h/2$), plus the transport (µs on iceoryx2). So the deployed system can meet "less than one period" while the lockstep model reports exactly one. Not measured free-running yet.
+- Multi-rate (E-19, brake at $2/h$) meets "less than one period" in lockstep too ($h/2$). It doubles the ticks of every node and needs multi-rate support in the runner.
+
+**Trigger to revisit.** The owner keeps "less than one period" for lockstep (then E-19), or a free-running measurement exceeds one period.
+
+### E-18 Lockstep across processes over ZMQ
+
+**Now.** `cosim` runs the bus on iceoryx2 only, so all mission-unit processes are on one host. The ZMQ transport has end-of-tick markers, but its lockstep reader waits only for writers in its own process, and `ready()` counts only readers in its own process.
+
+**Proposal.** Count writers and readers from the graph (the member knows the whole graph), and use `tcp://` endpoints. Then mission-unit nodes can run on two hosts.
+
+**Trigger.** Mission-unit nodes on two computers, or `open-questions.md` OQ-21.
+
+### E-19 Multi-rate lockstep
+
+**Now.** Every node steps on every tick (`lockstep.md` §4 describes multi-rate).
+
+**Proposal.** A node has period $m_i h$ and steps when $m_i$ divides $k$. Writers send a marker on every base tick, also when their node did not step, so readers never wait for a node that is not due.
+
+**Trigger.** OQ-17 option (b), or a node that must run slower or faster than 10 Hz in sim.
 
 ## Messages
 
@@ -73,7 +92,7 @@ In sim the brake reaches the vehicle later still. With `configs/sim.toml`, the b
 The emergency brake ignores a `Distance` sample older than `max_age_s` (default 0.25 s, that is 2.5 sensor periods) at its tick time `t`. So a stalled sensor no longer keeps the brake acting on old readings (`tests/test_sim.py`).
 
 **Not in the header, on purpose.**
-- *Source tick index.* A step function does not know its tick index $k$. Only the runner does. In lockstep, `stamp_ns` is $t_k$, so $k = (\text{stamp} - t_0)/h$ exactly, because times are integer nanoseconds. Cross-process lockstep (step 6) needs the tick index on the *link*, next to the end-of-tick marker. The ZMQ transport already works this way. See `bridges.md` §6 for MAVLink.
+- *Source tick index.* A step function does not know its tick index $k$. Only the runner does. In lockstep, `stamp_ns` is $t_k$, so $k = (\text{stamp} - t_0)/h$ exactly, because times are integer nanoseconds. Cross-process lockstep needs the tick index on the *link*, next to the end-of-tick marker. Step 6 does this in the transports: ZMQ frames, the iceoryx2 user header, and `LARRY_TICK` on MAVLink (`lockstep.md` §6, `bridges.md` §6).
 - *Sequence number.* A per-writer counter would detect drops and duplicates. But every publishing node would have to count in its state. MAVLink already has a per-link sequence number. **Trigger:** a reader must tell "lost" from "not sent" on an iceoryx2 stream.
 
 **Deferred: clocks across computers (E-13).** `stamp_ns` compares correctly across processes on one host, where every free-running process uses `CLOCK_MONOTONIC`. Across computers it does not.
@@ -83,6 +102,8 @@ The emergency brake ignores a `Distance` sample older than `max_age_s` (default 
 **Now.** Header stamps from the control unit or the operator are on *their* clocks. The MAVLink bridges map `time_boot_ms` to MU time with an offset of zero and undo the uint32 wrap against the receiver's `t` (`larry.mavlink.codec.from_ms`). That is correct only on one host (the demo) and in lockstep, where there is one sim clock.
 
 **Proposal.** MAVLink `TIMESYNC` on each link. The bridge keeps an offset estimate and maps remote stamps into MU time. Log the offset (`to-toss.md` §4).
+
+In lockstep across processes (step 6) the offset is exactly zero: every process uses the runner's tick time $t_k$.
 
 **Trigger.** The MU and the control unit run on different computers.
 
@@ -94,7 +115,7 @@ They use `c_float` (32-bit). The goal `123.456` arrives as `123.45600128…`. De
 
 ### E-08 Install the `iox2` CLI
 
-`cargo install iceoryx2-cli --version 0.10.1` (match the Python package version). Useful for `iox2 service list/details`, and to evaluate `iox2 service record/replay` (step 6).
+`cargo install iceoryx2-cli --version 0.10.1` (match the Python package version). Useful for `iox2 service list/details`, and to evaluate `iox2 service record/replay` (step 7).
 
 ### E-09 Stub generator: re-verify after upgrades
 

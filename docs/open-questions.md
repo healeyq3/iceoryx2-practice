@@ -123,3 +123,48 @@ When you decide one, record the decision here (or move it into the design doc it
 **Options.** Loosen the bound (it tests "no drift", which needs a bound that does not grow with k, not 10 ms), or skip it when the load is high.
 **Now.** Unchanged.
 **Where.** `tests/test_clock.py`.
+
+## From step 6
+
+### OQ-17 R-N-02 in lockstep: "less than" or "at most" one sensor period (E-04)
+
+**Context.** In lockstep each hop is one tick, so sample → brake command is exactly one period $h$ (tested). R-N-02 asks for *less* than one period.
+**Options.** (a) R-N-02 reads "at most one sensor period" in lockstep, and "less than one period" free-running. (b) Multi-rate: the brake at twice the sensor rate (E-19); every node then runs at a base step of $h/2$. (c) A same-tick edge sensor → brake (Gauss–Seidel on one edge); it needs an ordered sub-step inside the tick across processes.
+**Now (proposal).** (a). No code depends on it; `about-larry.md` is unchanged until the owner decides. Rationale: `enhancements.md` E-04.
+**Where.** `docs/about-larry.md` R-N-02, `tests/test_sim.py::test_brake_latency_is_exactly_one_tick`.
+
+### OQ-18 A runner barrier on every tick
+
+**Context.** The runner waits for every process after every tick (`lockstep.md` §6.4). That is one round trip per tick. On this host: about 0.4 ms per tick with 7 to 10 processes, so a 250-tick scenario runs in well under a second, plus process start.
+**Options.** (a) Barrier on every tick. (b) Grant a window: the runner grants up to tick $k+w$. Writers can then be $w$ ticks ahead, so the reader buffers must hold $w+1$ ticks (iceoryx2 lockstep readers hold `MAX_DEPTH` = 64 samples). (c) Markers only, no runner (Chandy–Misra); no party owns time, and buffers have no bound.
+**Now.** (a). It is the simplest, and it is fast enough.
+**Where.** `larry.cosim.Runner.run`.
+
+### OQ-19 The process split is on the command line
+
+**Context.** `cosim --group A,B` (as `launch --group`) says which nodes share a process. The config says what runs and how it is wired, not where.
+**Options.** (a) Command line (now). Without `--group`, every node gets its own process. (b) A `[processes]` (or `[computers]`) table in TOML, checked with the graph: for example, a link service must cross computers, and a mission-unit service must not.
+**Now.** (a). The demos and tests put the sim world, the fake control unit and `cu_link` in one process (the vehicle "computer").
+**Where.** `larry.run.units`, `larry.run.cosim`.
+
+### OQ-20 Lockstep iceoryx2 services differ from free-running ones
+
+**Context.** In `cosim`, each iceoryx2 service is under a per-run namespace (`larry-cosim-<pid>-<hex>/<service>`), carries a user header (`larry::lockstep::Tick`), and has a `<service>.tick` wakeup event. Events become pub-sub services of `larry::lockstep::EventId`, because an iceoryx2 event carries no data to tag with a tick.
+So a free-running node cannot join a cosim run, and `iox2 service record` (step 7) of a cosim run sees these services, not the plain ones.
+**Options.** (a) Keep the two layouts (now). (b) One layout for both modes: always the user header, events always as pub-sub. This costs a little in free-running mode and changes what foreign iceoryx2 programs see.
+**Now.** (a).
+**Where.** `larry.transports.iox.IoxLockstepTransport`. Decide in step 7 (recording).
+
+### OQ-21 Lockstep across real computers
+
+**Context.** The control channel is `tcp://`, and `cosim --external A,B` prints the command for a process that you start by hand (tested on one host). But: (1) in sim, the sim world writes mission-unit sensor services on iceoryx2, so the vehicle process must run on the mission unit's host; (2) each process writes its trace into the runner's temporary directory, a path on the runner's host; (3) the link addresses in `sim_mavlink.toml` are 127.0.0.1.
+**Options.** A MAVLink sensor link from the sim world (or E-18 for the bus); traces sent to the runner over the control channel at the end; link addresses per host in an overlay.
+**Now.** One host only.
+**Where.** `larry.run.cosim`, `configs/sim_mavlink.toml`.
+
+### OQ-22 The frames of one tick share one stamp on a lockstep link
+
+**Context.** The wire has no field for a frame's larry `Header`. `LARRY_TICK` carries one stamp per tick, and the reader gives it to every frame of that tick (`bridges.md` §6). Every bridge stamps its frames with its tick time, so this is exact today.
+**Options.** (a) One stamp per tick; a writer with two stamps in one tick gets `LockstepError` (now). (b) A stamp per frame (a marker per frame, or a list in the marker).
+**Now.** (a).
+**Where.** `larry.transports.udp.LockstepUdpLink`.

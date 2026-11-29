@@ -36,11 +36,23 @@ uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic
 uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic_sensor,control_unit,cu_link --exclude operator
 uv run python -m fakes.operator_cli -O configs/sim_mavlink.toml       # then type: start_up, task 40 0, leave_base, ...
 
+# lockstep across processes (docs/lockstep.md §6): an external runner owns time and grants ticks;
+# each process runs some nodes. iceoryx2 inside the mission unit, MAVLink/UDP on the links, end-of-tick
+# markers on both. The trace digest printed at the end equals the one of `lockstep` for the same config:
+uv run python -m larry.run lockstep -O configs/sim.toml --ticks 250 --show none                 # trace f5291b98803d7b93
+uv run python -m larry.run cosim -O configs/sim.toml --ticks 250 --group ultrasonic_sensor,control_unit --show mission.transitions
+uv run python -m larry.run cosim -O configs/battery_low.toml --ticks 300 --group ultrasonic_sensor,control_unit --show none   # trace 1f68626ebc402307
+# three "computers": vehicle (sim world + fake CU + its MAVLink side), operator, and the MU nodes, one process each:
+uv run python -m larry.run cosim -O configs/sim_mavlink.toml --ticks 250 --group ultrasonic_sensor,control_unit,cu_link --show mission.transitions   # trace 99d3516767513aa9
+# a process started by hand: run the command that the runner prints, in a second terminal.
+# --timeout: seconds a tick may take; a process that dies or hangs stops the run with its name
+uv run python -m larry.run cosim -O configs/sim.toml --ticks 250 --external operator --timeout 5
+
 # deployment path: check once, run from the checked artifact
 uv run python -m larry.config check configs/larry.toml -o build/larry.json
 uv run python -m larry.run node emergency_brake --resolved build/larry.json
 
-uv run pytest          # includes: every transport gives the same lockstep trace
+uv run pytest          # includes: every transport, and the cross-process run, give the same lockstep trace
 
 # messages are defined in idl/larry.idl; after editing it:
 uv run python -m larry.idl
@@ -59,8 +71,10 @@ uv run python -m larry.mavlink.gen
 | `configs/*.toml` → `larry.config` | which nodes run, parameters, wiring; overlays that `require` others; check → artifact → run |
 | `larry.registry` | node kinds that config may name |
 | `larry.graph` | the checked graph: ports → services |
-| `larry.runtime` | runners: free-running and lockstep |
-| `larry.transports` | in-memory, iceoryx2, ZeroMQ; UDP links, routing, seeded loss |
+| `larry.runtime` | runners: free-running and lockstep; tick sources |
+| `larry.cosim` | lockstep across processes: the external runner and its control channel (ZMQ) |
+| `larry.trace` | tick records as exact JSON lines: digest, merge |
+| `larry.transports` | in-memory, iceoryx2, ZeroMQ; UDP links, routing, seeded loss; end-of-tick markers for lockstep across processes |
 | `idl/larry_mavlink.xml` → `larry.mavlink` | MAVLink dialect (generated), translation, ack/retry (pure); `docs/bridges.md` |
 | `larry.clock` | injected time, fixed-rate schedule, shutdown |
 | `fakes` (outside `larry`) | sim world (wall, lidar, battery), fake control unit with maneuvers (+ its MAVLink side), fake operators (MAVLink, bus, CLI); loaded only when a config names `fakes.nodes` |
