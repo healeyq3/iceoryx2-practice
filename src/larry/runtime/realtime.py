@@ -19,7 +19,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import final
 
-from larry.core.clock import AbstractClock, Shutdown
+from larry.core.clock import AbstractClock
+from larry.runtime.shutdown import Shutdown
 from larry.runtime.runner import NodeRunner
 from larry.runtime.transport import AbstractWaiter
 from larry.core.triggers import Schedule

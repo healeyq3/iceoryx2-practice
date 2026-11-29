@@ -6,7 +6,7 @@ import iceoryx2 as iox2
 import pytest
 
 from larry.core.abstract import Module
-from larry.core.clock import AbstractClock, ManualClock, MonotonicClock
+from larry.core.clock import AbstractClock, MonotonicClock
 from larry.system.graph import EventService, Graph, RequestService, StateService, StreamService
 from larry.messages import Alarm, CommandVerdict, Distance, OperatorCommand
 from larry.runtime.transport import (
@@ -38,7 +38,7 @@ _SERVICES: list[IoxServices] = []  # keeps the iceoryx2 services alive for the w
 
 
 def implementations() -> list[tuple[object, type]]:
-    out: list[tuple[object, type]] = [(MonotonicClock(), AbstractClock), (ManualClock(), AbstractClock)]
+    out: list[tuple[object, type]] = [(MonotonicClock(), AbstractClock)]
     for tr in transports():
         out += [
             (tr, AbstractTransport),

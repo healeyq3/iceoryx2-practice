@@ -160,8 +160,8 @@ A test checks that this run gives the same records as one process, line for line
 1. Write the tutorial graph as $(f_i, g_i)$.
    Use these nodes: sim, ultrasonic sensor, brake, and autopilot.
    For each node, state $x_i$, $u_i$, and $y_i$.
-2. What must `Clock.sleep_until(t_k)` wait for in a lockstep run?
-   Compare this with `WallClock`.
+2. In a lockstep run, what must a node wait for before it steps at $t_k$?
+   Compare this with real time, where it waits in the WaitSet until the clock reaches $t_k$.
 3. Which party starts tick $k$? How does a node in a different process learn that tick $k$ has started?
 4. Node $j$ crashes during tick $k$. What does the barrier do? What should it do?
 5. Assume every message arrives within one tick and every step completes within one tick.

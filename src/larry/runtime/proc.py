@@ -22,7 +22,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from larry.core.clock import NS_PER_S, MonotonicClock, Shutdown
+from larry.core.clock import NS_PER_S, MonotonicClock
 from larry.system.config import load_artifact
 from larry.system.graph import Instance
 from larry.runtime.runner import NodeRunner, OnStep, StepRecord, each_step
@@ -31,6 +31,7 @@ from larry.runtime.latency import request_prompt_timers
 from larry.runtime.realtime import run_realtime
 from larry.record.recording import Recorder
 from larry.runtime.remote import serve
+from larry.runtime.shutdown import Shutdown
 from larry.runtime.transports.iox import IoxTransport
 from larry.core.triggers import Deadline, OnWrite
 
@@ -114,7 +115,7 @@ def main() -> None:
     transport = IoxTransport(instance.name, args.prefix)
     sim = args.control is not None
     shutdown = None if sim else Shutdown().install()
-    clock = MonotonicClock(shutdown)
+    clock = MonotonicClock()
     hooks: list[OnStep] = []
     if args.trace:
         hooks.append(tracer(args.trace))

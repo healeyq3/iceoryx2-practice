@@ -13,7 +13,7 @@ Two versions of the same loop:
   runner_owns_time    no interval attachment. The runner keeps its own timer queue on an
                       injected clock and calls wait_and_process_with_timeout(next timer - now).
                       The WaitSet is then only "sleep until an fd is ready or the timeout".
-                      In sim, the same timer queue runs on a ManualClock and no WaitSet is used.
+                      In sim, the same timer queue runs on logical time and no WaitSet is used.
 
 Things to observe: both versions behave the same; the second one gives the step a scheduled
 time t from our clock (not "now"), which is what replay and lockstep need.
@@ -92,7 +92,7 @@ def waitset_owns_time(run_id: str) -> None:
 def runner_owns_time(run_id: str) -> None:
     node = iox2.NodeBuilder.new().signal_handling_mode(iox2.SignalHandlingMode.Disabled).create(iox2.ServiceType.Ipc)
     ws, listener, changed, _fd, stop, requested = make_waitset(node, run_id)
-    clock_ns = time.monotonic_ns  # injected; a sim runner would pass a ManualClock and skip the WaitSet
+    clock_ns = time.monotonic_ns  # injected; a sim runner would pass logical time and skip the WaitSet
     t0_ns = clock_ns()
     next_tick_ns = t0_ns + PERIOD_NS  # our schedule: t0_ns + k * PERIOD_NS, no drift, k is known
     while not requested():

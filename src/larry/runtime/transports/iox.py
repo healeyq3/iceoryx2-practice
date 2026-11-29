@@ -95,7 +95,7 @@ def _node(name: str, service_type: iox2.ServiceType) -> iox2.Node:
     return (
         iox2.NodeBuilder.new()
         .name(iox2.NodeName.new(name))
-        .signal_handling_mode(iox2.SignalHandlingMode.Disabled)  # larry.core.clock.Shutdown owns the signals
+        .signal_handling_mode(iox2.SignalHandlingMode.Disabled)  # larry.runtime.shutdown.Shutdown owns the signals
         .create(service_type)
     )
 

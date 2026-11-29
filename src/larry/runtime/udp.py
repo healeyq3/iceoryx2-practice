@@ -22,9 +22,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import final
 
-from larry.core.clock import MonotonicClock, Shutdown
+from larry.core.clock import MonotonicClock
 from larry.mavlink.codec import LINK_DEPTH, MAX_FRAME, frame_bytes, split_frames, to_frame
 from larry.messages import MavlinkFrame
+from larry.runtime.shutdown import Shutdown
 from larry.runtime.transport import AbstractStreamReader, AbstractStreamWriter, AbstractWaiter
 from larry.runtime.transports.iox import IoxTransport
 from larry.system.config import load_artifact
@@ -121,7 +122,7 @@ def main() -> None:
     rx = transport.stream_writer(link.rx, MavlinkFrame)
     with open_socket(link) as sock:
         waiter = transport.waiter([(link.tx, "data")], shutdown.fileno(), {UDP: sock.fileno()})
-        stats = run_link(link, sock, tx, rx, waiter, MonotonicClock(shutdown), shutdown)
+        stats = run_link(link, sock, tx, rx, waiter, MonotonicClock(), shutdown)
     print(
         f"link {link.name}: {stats.sent} sent, {stats.received} received, {stats.send_failed} send failures, {stats.foreign} foreign datagrams",
         flush=True,
