@@ -34,9 +34,9 @@ A view costs the same for any size. A copy costs time proportional to size × re
 
 ### E-03 Request-response and shared-state (blackboard) ports
 
-**Now.** Ports support streams and events only.
+**Now.** Ports support streams and events only. Step 5 checked whether the mission logic needs either: it does not (`mission.md` §9). The state machine's verdicts travel as a stream keyed by command ID, and readers keep the latest value of a stream in their state.
 
-**Trigger.** A node needs the autopilot pattern (iceoryx2 book: request-response page) or the global config (blackboard page).
+**Trigger.** Many nodes need the same slow-changing value (global config, maps), or a reader must see a value published before it started (late joiner).
 
 ### E-11 Service settings in the graph
 
@@ -59,7 +59,7 @@ In sim the brake reaches the vehicle later still. With `configs/sim.toml`, the b
 - Allow same-tick reads on selected edges (Gauss–Seidel on an acyclic subgraph).
 - Relax R-N-02.
 
-**Trigger.** Step 5 (cross-process lockstep) design.
+**Trigger.** Step 6 (cross-process lockstep) design.
 
 ## Messages
 
@@ -110,21 +110,13 @@ Candidates: a Rust or C++ node (cross-language payloads via the IDL), or a talos
 
 ## Bridges and fakes (found in step 4)
 
-### E-14 Operator acks mean "received", not "accepted by the state machine"
+### E-14 Operator acks carry the state machine's verdict (done in step 5)
 
-**Now.** The operator bridge acknowledges every known command with `MAV_RESULT_ACCEPTED` as soon as it arrives, and puts it on `operator_commands` once (`docs/bridges.md` §4). Nothing reads that service yet.
+The state machine answers each command on `command_verdicts` (a stream keyed by command ID). The operator bridge acks with that verdict: ACCEPTED, DENIED, or TEMPORARILY_REJECTED (`mission.md` §3, `larry.mavlink.reliable.Replies`).
 
-**Proposal.** The state machine (step 5) answers each command. The bridge then acks with its verdict: DENIED in the wrong phase, TEMPORARILY_REJECTED while busy. This needs a reply path from the state machine to the bridge, either a stream keyed by command ID or request-response (E-03).
+### E-15 Command order on the lossy link (proposal implemented in step 5)
 
-**Trigger.** Step 5.
-
-### E-15 Command order on the lossy link
-
-**Now.** Commands arrive at most once, but not in order: under loss, a retry of command 2 can land after command 3 (`tests/test_mavlink.py`).
-
-**Options.** Have the bridge release commands in ID order, holding back a gap until it fills. Or let the state machine judge each command on its own merits; `task` then `leave_base` works in either order. The second option is simpler and fits a lossy link.
-
-**Trigger.** Step 5, when the state machine consumes commands.
+Commands arrive at most once, but not in order. The state machine judges each on its own merits. LEAVE_BASE before START_UP gets TEMPORARILY_REJECTED, and the operator's retry is judged again (`mission.md` §3). The owner's decision is open: `open-questions.md` OQ-02.
 
 ### E-16 Fake control unit: clearing a controlled stop
 
@@ -132,7 +124,9 @@ Candidates: a Rust or C++ node (cross-language payloads via the IDL), or a talos
 
 **Proposal.** The MU forwards `LARRY_CMD_CLEAR_FAULT` (acked) to the control unit once its own heartbeat is back.
 
-**Trigger.** Step 5 (phases and authority handover).
+**Now (step 5).** The state machine denies CLEAR_FAULT; a run ends in CONTROLLED_STOP (`open-questions.md` OQ-07).
+
+**Trigger.** A scenario that continues after a fault.
 
 ### E-17 Link service checks in the graph
 

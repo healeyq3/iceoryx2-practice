@@ -1,6 +1,6 @@
 # Roadmap
 
-Deferred work with no fixed step: `enhancements.md`.
+Deferred work with no fixed step: `enhancements.md`. Decisions that need the owner: `open-questions.md`.
 
 | Step | Work | Status |
 |---|---|---|
@@ -11,7 +11,7 @@ Deferred work with no fixed step: `enhancements.md`.
 | 3a | Message IDL: compare an OMG IDL subset with FlatBuffers on the real messages; generate `messages.py`. MAVLink XML is a third IDL (`pymavlink`). | done (`docs/idl.md`, `larry.idl`) |
 | 3c | Configuration (`docs/config.md`): TOML base + overlays, node registry, check → artifact → run pipeline. Tutorial code removed. `step` parameters positional-only. | done |
 | 4 | The outside world: fake control unit + sim world (dynamics, sensor-pipeline outputs), fake operator (`src/fakes/`); MAVLink bridges (operator link with ack + retry). Free-running first. | done. 4a: `Header` stamps (E-12), sim world, fake control unit, `configs/sim.toml`. 4b: MAVLink dialect and bridges, seeded lossy link, fake operator, `configs/sim_mavlink.toml` (`bridges.md`). New deferred items: E-13 to E-17. |
-| 5 | Mission logic: state machine (phases, authority handover), straight-line planner and trajectory, obstacle fusion, battery low → return to base. Likely needs E-03. | |
+| 5 | Mission logic: state machine (phases, authority handover), straight-line planner and trajectory, obstacle fusion, battery low → return to base. | done (`mission.md`). Handover: latest-value maneuver request + CU status echo. Operator acks carry the state machine's verdict (E-14); commands judged on their merits, TEMPORARILY_REJECTED → retry (E-15, proposal OQ-02). E-03 not needed (`mission.md` §9). Overlays `require` others (OQ-03). Scenarios: `sim.toml` (obstacle), `battery_low.toml`, each also over MAVLink. Open: `open-questions.md` OQ-01 to OQ-16. |
 | 6 | Lockstep across processes and computers: external runner; end-of-tick markers over iceoryx2 (inside the MU) and MAVLink (outside; design sketch in `bridges.md` §6). Decide E-04. | |
 | 7 | Recording: `iox2 service record` vs MCAP; record tick inputs. Needs E-08. | |
 | 8 | Replay: a replayer replaces the bridges; bit-for-bit output check. | |

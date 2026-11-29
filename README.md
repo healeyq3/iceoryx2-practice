@@ -2,7 +2,7 @@
 
 A learning repo: the nervous system of a toy autonomous car ("Larry"), built on [iceoryx2](https://ekxide.github.io/iceoryx2-book/main/getting-started/robot-nervous-system/index.html).
 It started from the iceoryx2 book's "A Robot Nervous System" tutorial (that code is in git history at `4d07163`).
-The system it is designed against: `docs/about-larry.md`. Plan: `docs/roadmap.md`.
+The system it is designed against: `docs/about-larry.md`. Plan: `docs/roadmap.md`. Decisions that are still open: `docs/open-questions.md`.
 
 ## Running
 
@@ -18,19 +18,23 @@ uv run python -m larry.run node ultrasonic_sensor
 # all nodes in one process, lockstep, simulated time (runs instantly):
 uv run python -m larry.run lockstep --transport memory     # or: iceoryx2, zmq
 
-# sim demo (configs/sim.toml): Larry cruises toward a wall, the brake fires, Larry stops short.
-uv run python -m larry.run lockstep -O configs/sim.toml --show emergency_brake --show control_unit
-# the same, free-running, one process per node over iceoryx2 (Ctrl+C or --seconds stops all):
-uv run python -m larry.run launch -O configs/sim.toml --seconds 12 --show emergency_brake --show ultrasonic_sensor
+# mission demos (docs/mission.md). --show NODE or NODE.PORT selects what to print.
+# Obstacle case (configs/sim.toml): start up, leave base, drive to the task; a wall is in the way,
+# the brake fires, CONTROLLED_STOP:
+uv run python -m larry.run lockstep -O configs/sim.toml --ticks 250 --show mission.transitions --show mission.verdicts --show emergency_brake
+# Battery-low case (configs/battery_low.toml): the battery runs low on the way, Larry returns to base:
+uv run python -m larry.run lockstep -O configs/battery_low.toml --ticks 300 --show mission.transitions
+# the obstacle case, free-running, one process per node over iceoryx2 (Ctrl+C or --seconds stops all):
+uv run python -m larry.run launch -O configs/sim.toml --seconds 25 --show mission.transitions --show emergency_brake
 
-# MAVLink demo (configs/sim_mavlink.toml, docs/bridges.md): control unit and operator behind MAVLink links.
-# All in one process, deterministic, 30% seeded loss on the operator link:
-uv run python -m larry.run lockstep -O configs/sim_mavlink.toml --ticks 120 --show operator_bridge --show cu_link
+# MAVLink (configs/sim_mavlink.toml, docs/bridges.md): control unit and operator behind MAVLink links.
+# All in one process, deterministic, 30% seeded loss on the operator link (add -O configs/battery_low.toml for case 2):
+uv run python -m larry.run lockstep -O configs/sim_mavlink.toml --ticks 250 --show mission.transitions --show mission.verdicts --show cu_link.brake
 # Free-running: MU nodes (iceoryx2), fake vehicle as one process, links over UDP (127.0.0.1:14601-14604):
-uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic_sensor,control_unit,cu_link --seconds 15 --show emergency_brake --show operator_bridge
+uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic_sensor,control_unit,cu_link --seconds 25 --show mission.transitions --show emergency_brake
 # ...or with an interactive operator (second terminal):
 uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic_sensor,control_unit,cu_link --exclude operator
-uv run python -m fakes.operator_cli -O configs/sim_mavlink.toml       # then type: start_up, task 30 0, abort, ...
+uv run python -m fakes.operator_cli -O configs/sim_mavlink.toml       # then type: start_up, task 40 0, leave_base, ...
 
 # deployment path: check once, run from the checked artifact
 uv run python -m larry.config check configs/larry.toml -o build/larry.json
@@ -50,15 +54,15 @@ uv run python -m larry.mavlink.gen
 |---|---|
 | `idl/larry.idl` → `larry.messages` | message definitions (generated; `larry.idl` is the generator) |
 | `larry.node` | the node contract: a step function |
-| `larry.nodes` | the nodes |
+| `larry.nodes` | the nodes: sensor, brake, mission state machine, planner, obstacle fusion, bridges (`docs/mission.md`) |
 | `larry.ports` | what nodes need from messaging (stream, event) |
-| `configs/*.toml` → `larry.config` | which nodes run, parameters, wiring; check → artifact → run |
+| `configs/*.toml` → `larry.config` | which nodes run, parameters, wiring; overlays that `require` others; check → artifact → run |
 | `larry.registry` | node kinds that config may name |
 | `larry.graph` | the checked graph: ports → services |
 | `larry.runtime` | runners: free-running and lockstep |
 | `larry.transports` | in-memory, iceoryx2, ZeroMQ; UDP links, routing, seeded loss |
 | `idl/larry_mavlink.xml` → `larry.mavlink` | MAVLink dialect (generated), translation, ack/retry (pure); `docs/bridges.md` |
 | `larry.clock` | injected time, fixed-rate schedule, shutdown |
-| `fakes` (outside `larry`) | sim world, fake control unit (+ its MAVLink side), fake operator (node and CLI); loaded only when a config names `fakes.nodes` |
+| `fakes` (outside `larry`) | sim world (wall, lidar, battery), fake control unit with maneuvers (+ its MAVLink side), fake operators (MAVLink, bus, CLI); loaded only when a config names `fakes.nodes` |
 
 Design notes: `docs/`.

@@ -39,6 +39,8 @@ Three computers. Plus a sim in test.
 
 At any time, exactly one computer has guidance authority.
 Each handover is an explicit message with an acknowledgement.
+In the implementation (`mission.md` §2), the MU requests the control unit's maneuver for the phase (HOLD, LEAVE_BASE, FOLLOW_GUIDANCE, PARK). The control unit reports the maneuver it executes; that report is the acknowledgement, and it says when LEAVE_BASE or PARK is complete.
+"Arrives" means: within a radius of the goal, and nearly stopped.
 
 ## 3 Functional requirements
 
@@ -48,6 +50,7 @@ Each handover is an explicit message with an acknowledgement.
 - **R-F-04** The MU shall detect an obstacle that is too close and command an emergency brake through the control unit.
 - **R-F-05** The MU shall monitor the battery. When the battery is low, the MU shall start *return to base*.
 - **R-F-06** The MU shall accept tasks and commands from the operator: *start up*, *leave base*, *task (location)*, *abort*, *return to base*.
+  The state machine judges each command in the current phase. The acknowledgement carries its verdict: accepted, denied, or "temporarily rejected, retry" (`mission.md` §3).
 - **R-F-07** The MU shall send telemetry to the operator: phase, state, health, task progress.
 - **R-F-08** The MU shall run a state machine for the phases in §2.
 
@@ -76,6 +79,8 @@ Messages that common MAVLink does not have (task, phase) go in a custom dialect.
 | Operator link lost | MU | continue the current task. Hold at the end of the task. |
 | Control-unit link lost | MU | hold position. The control unit stops by itself (row 1). |
 
+Obstacle too close also ends the mission phase: the MU goes to *controlled stop* (§2). Implementation of each row: `mission.md` §7.
+
 ## 6 Non-functional requirements
 
 Rates are toy defaults. Change them freely.
@@ -92,7 +97,7 @@ Rates are toy defaults. Change them freely.
 
 - The **sim world** integrates the dynamics of Larry and of the other objects in the world.
 - The sim world does not make raw sensor data.
-  It sends an approximation of the *sensor pipeline output* (for example, distance to the nearest obstacle).
+  It sends an approximation of the *sensor pipeline output*: the distance to the nearest obstacle (ultrasonic and lidar), and the battery state of charge.
   In sim, the MU sensor reader and processor nodes do not run. The sim output replaces them.
 - The **fake control unit** and the **fake operator** are minimal. They are in `src/fakes/`, outside the `larry` package.
 - The **external runner** is the lockstep master. It owns sim time and the tick barrier only.

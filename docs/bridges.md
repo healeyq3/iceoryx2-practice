@@ -50,7 +50,7 @@ Generated with `uv run python -m larry.mavlink.gen` into `src/larry/mavlink/dial
 |---|---|---|
 | `<include>minimal.xml</include>` | HEARTBEAT, MAV_TYPE, MAV_COMPONENT, ... | from pymavlink; the generator copies it next to our XML |
 | copied from `common.xml` | LOCAL_POSITION_NED (32), COMMAND_LONG (76), COMMAND_ACK (77), SET_POSITION_TARGET_LOCAL_NED (84); subsets of MAV_RESULT, MAV_FRAME, POSITION_TARGET_TYPEMASK | see below |
-| Larry | MAV_CMD 41000–41006 (operator commands), 41050 (emergency brake); LARRY_PHASE; LARRY_HEALTH; LARRY_STATUS (id 41000) | not in common (`about-larry.md` §4) |
+| Larry | MAV_CMD 41000–41006 (operator commands), 41050 (emergency brake), 41051 (maneuver: authority handover); LARRY_PHASE; LARRY_MANEUVER; LARRY_HEALTH; LARRY_STATUS (id 41000); LARRY_CU_STATUS (id 41001) | not in common (`about-larry.md` §4) |
 
 **Why copy instead of including `common.xml`.** A dialect that includes `common.xml` generates a 1.8 MB Python module. Our dialect generates 112 KB.
 A test checks every copied message against pymavlink's own `common` dialect: id, field names, types, wire format, and CRC extra. A peer that speaks `common` decodes our frames (tested).
@@ -71,21 +71,23 @@ Not used yet: `DISTANCE_SENSOR` and `OBSTACLE_DISTANCE`. The ultrasonic sensor a
 
 | | Control-unit link | Operator link |
 |---|---|---|
-| MU → peer | guidance every tick (latest value); brake as a command; HEARTBEAT 1 Hz | telemetry every `telemetry_s` (LOCAL_POSITION_NED + LARRY_STATUS, latest value); acks; HEARTBEAT 1 Hz |
-| peer → MU | LOCAL_POSITION_NED every tick (R-F-02); acks; HEARTBEAT 1 Hz | commands (R-F-06); HEARTBEAT 1 Hz |
+| MU → peer | guidance every tick (latest value); brake and maneuver changes as commands; HEARTBEAT 1 Hz | telemetry every `telemetry_s` (LOCAL_POSITION_NED + LARRY_STATUS, latest value); acks with the state machine's verdict; HEARTBEAT 1 Hz |
+| peer → MU | LOCAL_POSITION_NED and LARRY_CU_STATUS every tick (R-F-02); acks; HEARTBEAT 1 Hz | commands (R-F-06); HEARTBEAT 1 Hz |
 | Loss | none configured (UDP, so it can still drop) | 30 % each way in `sim_mavlink.toml`, seeded |
 | Commands | brake: retry every 0.3 s until acked | retry every 1 s until acked (slow, lossy link) |
 
 **Commands** (`larry.mavlink.reliable`, R-I-02):
 - The sender's `Outbox` sends a new command at once and retries every `retry_s` until acknowledged. There is no retry limit; the requirement is "until acknowledged".
 - The receiver acknowledges every copy, because the ack can be lost too. Its `Inbox` delivers each ID once.
-- Delivery is **not in order**: under loss, command 3 can arrive before command 2 (seen in `test_commands_are_delivered_once_and_acked_under_seeded_loss`). The ID identifies a command. Whether the state machine must also *apply* commands in ID order is a step 5 question (E-15).
-- The operator bridge's ack means "the MU received it", not "done", because there is no state machine yet. Until step 5, LARRY_STATUS reports `LARRY_PHASE_UNKNOWN`.
+- Delivery is **not in order**: under loss, command 3 can arrive before command 2 (seen in `test_commands_are_judged_once_and_acked_with_the_verdict_under_seeded_loss`). The ID identifies a command.
+- **Operator commands** (step 5, E-14, E-15): the operator bridge acks with the state machine's verdict, one or two ticks after delivery (`Replies`). It re-acks copies with the stored verdict. TEMPORARILY_REJECTED is not stored, so the operator's retry is judged again. `mission.md` §3.
+- **Maneuver commands** (the handover, `mission.md` §2) are "set state": the CU applies one only if its ID is newer than the last one it applied. The CU bridge sends one only when the requested maneuver changes.
 
 **Heartbeats and faults** (R-I-03, `about-larry.md` §5):
 - *MU heartbeat lost → the control unit makes a controlled stop* (`fakes.nodes.cu_link`). After `heartbeat_timeout_s` (3 s) without an MU heartbeat, the fake CU ignores MU guidance and commands zero velocity. It decelerates at its normal limit, gentler than the emergency brake. The stop latches. Clearing it is the operator's job (`about-larry` §2), and the fakes do not model that path yet.
   Before the first MU heartbeat, the CU holds still: "not connected yet" is not "lost".
-- *Control-unit link lost → the MU holds position*, and *operator link lost → the MU continues its task.* The bridges track the peer's liveness in their state. Acting on it is the state machine's job (step 5).
+- *Control-unit link lost → the MU holds position*: the vehicle state goes stale, the planner commands zero velocity, and the state machine reports CONTROL_UNIT_LINK_LOST. *Operator link lost → the MU continues its task*: every phase that waits for the operator holds the vehicle anyway (`mission.md` §7).
+- On heartbeat loss, the fake CU also forces HOLD, so its own maneuvers (LEAVE_BASE) stop too.
 
 ## 5 The seeded lossy-link emulator
 
@@ -112,15 +114,15 @@ How this design carries both:
 
 ```sh
 # the whole system in one process, deterministic, with 30% seeded loss on the operator link:
-uv run python -m larry.run lockstep -O configs/sim_mavlink.toml --ticks 120 --show operator_bridge --show cu_link
+uv run python -m larry.run lockstep -O configs/sim_mavlink.toml --ticks 250 --show mission.transitions --show mission.verdicts --show cu_link.brake
 
 # free-running: MU nodes one process each (iceoryx2), the fake vehicle (sim world + fake CU + its
 # MAVLink side) as one process, the scripted operator; links over UDP on 127.0.0.1:14601-14604:
-uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic_sensor,control_unit,cu_link --seconds 15 --show emergency_brake --show operator_bridge
+uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic_sensor,control_unit,cu_link --seconds 25 --show mission.transitions --show emergency_brake
 
 # with an interactive operator instead of the scripted one (two terminals):
 uv run python -m larry.run launch -O configs/sim_mavlink.toml --group ultrasonic_sensor,control_unit,cu_link --exclude operator
-uv run python -m fakes.operator_cli -O configs/sim_mavlink.toml      # type: start_up, task 30 0, ...
+uv run python -m fakes.operator_cli -O configs/sim_mavlink.toml      # type: start_up, task 40 0, leave_base, ...
 
 # heartbeat loss, by hand: run the MU's control-unit bridge in its own terminal and stop it (Ctrl+C);
 # about 3 s later the vehicle makes a controlled stop.
