@@ -1,0 +1,149 @@
+"""Launch a configured system: services first, then one process per node.
+
+    uv run python -m larry.launch real configs/larry.toml -O configs/sim.toml [--duration 30]
+    uv run python -m larry.launch sim  configs/larry.toml -O configs/sim.toml --until 120
+    uv run python -m larry.launch sim  configs/larry.toml -O configs/sim.toml --until 120 --local
+
+Every mode does the same first steps:
+1. resolve the config (base + overlays) and write the artifact the node processes load;
+2. create every iceoryx2 service of the graph (larry.transports.iox.IoxServices);
+3. start one node process per instance (larry.proc).
+
+real:  each node runs its own real-time loop. The launcher owns no time; it
+       waits for Ctrl+C (or --duration), then stops the nodes with SIGTERM.
+sim:   the launcher is the conductor (larry.sim): it owns logical time and
+       drives the node processes over pipes; data goes over iceoryx2.
+--local: the whole graph in this process on the memory bus (a test harness,
+       for quick runs; not how Larry runs).
+"""
+
+import argparse
+import importlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from larry.clock import NS_PER_S
+from larry.config import ConfigError, Resolved, load
+from larry.host import OnStep, StepRecord
+from larry.proc import printer
+from larry.remote import RemoteHost
+from larry.sim import AbstractHost, Conductor, local
+from larry.transports.iox import IoxServices
+
+BUILD = Path("build")
+
+
+def write_artifact(cfg: Resolved, directory: Path = BUILD) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"launch-{cfg.hash}.json"
+    _ = path.write_text(json.dumps(cfg.artifact(), indent=2, sort_keys=True) + "\n")
+    return path
+
+
+def node_argv(name: str, artifact: Path, prefix: str, imports: list[str], trace_dir: Path | None, quiet: bool) -> list[str]:
+    """The larry.proc arguments for one node."""
+    argv = [name, "--resolved", str(artifact), "--prefix", prefix, *(f"--import={m}" for m in imports)]
+    if trace_dir is not None:
+        argv += ["--trace", str(trace_dir / f"{name}.trace")]
+    if quiet:
+        argv.append("--quiet")
+    return argv
+
+
+def run_sim(cfg: Resolved, argv: dict[str, list[str]], prefix: str, until_ns: int) -> None:
+    services = IoxServices(cfg.graph, prefix)
+    hosts: dict[str, AbstractHost] = {}
+    try:
+        for inst in cfg.graph.instances:
+            hosts[inst.name] = RemoteHost(inst.name, argv[inst.name])
+        sim = Conductor(cfg.graph, hosts)
+        sim.run_until(until_ns)
+        print(f"sim: done at t={sim.t / NS_PER_S:.3f}s", flush=True)
+    finally:
+        for h in hosts.values():
+            h.close()
+        del services
+
+
+def run_real(cfg: Resolved, argv: dict[str, list[str]], prefix: str, duration_s: float | None) -> None:
+    services = IoxServices(cfg.graph, prefix)
+    procs = [subprocess.Popen([sys.executable, "-m", "larry.proc", *argv[i.name]]) for i in cfg.graph.instances]
+    stop = [False]
+
+    def on_signal(_signum: int, _frame: object, /) -> None:
+        stop[0] = True
+
+    _ = signal.signal(signal.SIGINT, on_signal)
+    _ = signal.signal(signal.SIGTERM, on_signal)
+    t_end = None if duration_s is None else time.monotonic() + duration_s
+    while not stop[0] and (t_end is None or time.monotonic() < t_end) and all(p.poll() is None for p in procs):
+        time.sleep(0.05)
+    for p in procs:
+        if p.poll() is None:
+            p.send_signal(signal.SIGTERM)
+    for p in procs:
+        try:
+            _ = p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    del services
+
+
+def local_printer() -> OnStep:
+    """One printer per node, for the in-process harness."""
+    printers: dict[str, OnStep] = {}
+
+    def show(r: StepRecord) -> None:
+        if r.node not in printers:
+            printers[r.node] = printer(r.node, 0)
+        printers[r.node](r)
+
+    return show
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Launch Larry: services, then one process per node.")
+    parser.add_argument("mode", choices=["real", "sim"])
+    parser.add_argument("config", type=Path)
+    parser.add_argument("-O", "--overlay", type=Path, action="append", default=[])
+    parser.add_argument("--until", type=float, default=60.0, help="sim: run until this logical time (s)")
+    parser.add_argument("--duration", type=float, help="real: stop after this many seconds")
+    parser.add_argument("--local", action="store_true", help="sim: in this process, memory bus (test harness)")
+    parser.add_argument("--trace-dir", type=Path, help="each node appends its step records to DIR/<node>.trace")
+    parser.add_argument("--import", dest="imports", action="append", default=[], help="extra node-kind modules")
+    parser.add_argument("--quiet", action="store_true")
+    args = parser.parse_args()
+
+    for module in args.imports:
+        _ = importlib.import_module(module)
+    try:
+        cfg = load(args.config, *args.overlay)
+    except ConfigError as e:
+        sys.exit(f"invalid config: {e}")
+    print(f"config {cfg.hash}: {len(cfg.graph.instances)} nodes, {len(cfg.graph.services)} services", flush=True)
+
+    until_ns = int(args.until * NS_PER_S)
+    if args.mode == "sim" and args.local:
+        sim = local(cfg.graph, on_step=None if args.quiet else local_printer())
+        sim.run_until(until_ns)
+        print(f"sim (local): done at t={sim.t / NS_PER_S:.3f}s")
+        return
+
+    prefix = f"larry/{os.getpid()}"
+    artifact = write_artifact(cfg)
+    if args.trace_dir is not None:
+        args.trace_dir.mkdir(parents=True, exist_ok=True)
+    argv = {i.name: node_argv(i.name, artifact, prefix, args.imports, args.trace_dir, args.quiet) for i in cfg.graph.instances}
+    if args.mode == "sim":
+        run_sim(cfg, argv, prefix, until_ns)
+    else:
+        run_real(cfg, argv, prefix, args.duration)
+
+
+if __name__ == "__main__":
+    main()

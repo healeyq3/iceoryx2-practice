@@ -12,7 +12,7 @@ Working notes for this branch (kept current; read `docs/architecture.md` for the
 
 ## Steps
 1. [x] Core semantics in memory: ports, triggers + Schedule, node, graph, config, memory transport, NodeHost, conductor (LocalHost). Tests.
-2. [ ] iceoryx2 transport (4 kinds), real-time host (WaitSet), launcher (services first, one process per node), RemoteHost. Test: cross-process sim == in-process sim.
+2. [x] iceoryx2 transport (4 kinds), real-time host (WaitSet), launcher (services first, one process per node), RemoteHost. Test: cross-process sim == in-process sim.
 3. [ ] IDL + MAVLink + real nodes (brake, fusion, battery monitor, mission, planner, trajectory, cu_bridge, operator_bridge) + fakes (sim world, control unit, operator, link). Full-mission scenario test.
 4. [ ] Recording and replay.
 5. [ ] Docs: architecture.md (pickup guide), lockstep.md (waves), lessons-learned, design note banner.

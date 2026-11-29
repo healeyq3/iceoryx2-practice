@@ -1,0 +1,44 @@
+# Every semantic of the toy nodes in one graph (tests/test_launch.py).
+[services]
+distance = { stream = "larry::Distance" }
+brake    = { stream = "larry::BrakeCommand" }
+alarms   = { event = "larry::Alarm" }
+mission  = { state = "larry::Mission" }
+commands = { request = "larry::OperatorCommand", reply = "larry::CommandVerdict" }
+
+[nodes.sensor]
+kind   = "test.sensor"
+wiring = { distance = "distance" }
+
+[nodes.brake]
+kind   = "test.brake"
+wiring = { distance = "distance", brake = "brake", alarms = "alarms" }
+
+[nodes.raiser]
+kind   = "test.raiser"
+params = { alarm = 2, period_ns = 300_000_000 }
+wiring = { alarms = "alarms" }
+
+[nodes.alarm_log]
+kind   = "test.alarm_log"
+wiring = { alarms = "alarms" }
+
+[nodes.phases]
+kind   = "test.phases"
+wiring = { mission = "mission" }
+
+[nodes.watch]
+kind   = "test.watch"
+params = { on_write = true }
+wiring = { mission = "mission" }
+
+[nodes.client]
+kind   = "test.client"
+wiring = { commands = "commands", verdicts = "commands" }
+
+[nodes.server]
+kind   = "test.server"
+wiring = { commands = "commands", verdicts = "commands" }
+
+[nodes.waker]
+kind   = "test.waker"

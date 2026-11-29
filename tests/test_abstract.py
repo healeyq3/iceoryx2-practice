@@ -1,10 +1,14 @@
 """The abstract/final pattern holds for every interface implementation."""
 
+import os
+
+import iceoryx2 as iox2
 import pytest
 
 from larry.abstract import Module
 from larry.clock import AbstractClock, ManualClock, MonotonicClock
-from larry.messages import CommandVerdict, Distance, OperatorCommand
+from larry.graph import EventService, Graph, RequestService, StateService, StreamService
+from larry.messages import Alarm, CommandVerdict, Distance, OperatorCommand
 from larry.transport import (
     AbstractClient,
     AbstractEventReader,
@@ -16,26 +20,36 @@ from larry.transport import (
     AbstractStreamWriter,
     AbstractTransport,
 )
+from larry.transports.iox import IoxServices, IoxTransport
 from larry.transports.memory import Bus
 
 
 def transports() -> list[AbstractTransport]:
-    return [Bus().transport("t")]
+    graph = Graph(
+        {"s0": StreamService(Distance), "v0": StateService(Distance), "e0": EventService(Alarm), "r0": RequestService(OperatorCommand, CommandVerdict)},
+        (),
+    )
+    prefix = f"larry-abstract/{os.getpid()}"
+    _SERVICES.append(IoxServices(graph, prefix, iox2.ServiceType.Local))
+    return [Bus().transport("t"), IoxTransport("t", prefix, iox2.ServiceType.Local)]
+
+
+_SERVICES: list[IoxServices] = []  # keeps the iceoryx2 services alive for the whole module
 
 
 def implementations() -> list[tuple[object, type]]:
     out: list[tuple[object, type]] = [(MonotonicClock(), AbstractClock), (ManualClock(), AbstractClock)]
-    for i, tr in enumerate(transports()):
+    for tr in transports():
         out += [
             (tr, AbstractTransport),
-            (tr.stream_reader(f"s{i}", Distance, 4), AbstractStreamReader),
-            (tr.stream_writer(f"s{i}", Distance), AbstractStreamWriter),
-            (tr.state_reader(f"v{i}", Distance), AbstractStateReader),
-            (tr.state_writer(f"v{i}", Distance), AbstractStateWriter),
-            (tr.event_reader(f"e{i}"), AbstractEventReader),
-            (tr.event_writer(f"e{i}"), AbstractEventWriter),
-            (tr.server(f"r{i}", OperatorCommand, CommandVerdict), AbstractServer),
-            (tr.client(f"r{i}", OperatorCommand, CommandVerdict), AbstractClient),
+            (tr.stream_reader("s0", Distance, 1), AbstractStreamReader),
+            (tr.stream_writer("s0", Distance), AbstractStreamWriter),
+            (tr.state_reader("v0", Distance), AbstractStateReader),
+            (tr.state_writer("v0", Distance), AbstractStateWriter),
+            (tr.event_reader("e0"), AbstractEventReader),
+            (tr.event_writer("e0"), AbstractEventWriter),
+            (tr.server("r0", OperatorCommand, CommandVerdict), AbstractServer),
+            (tr.client("r0", OperatorCommand, CommandVerdict), AbstractClient),
         ]
     return out
 

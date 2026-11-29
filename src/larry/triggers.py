@@ -30,7 +30,7 @@ conductor use the same Schedule, so both mean the same thing by "due".
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Final, final
+from typing import Final, final, override
 
 from larry.clock import Duration, Time
 
@@ -118,12 +118,17 @@ WOKE: Final = Woke()
 
 
 @final
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class Activation:
     """Why and when a node steps: the step's only view of time."""
 
     t: Time
     causes: frozenset[Cause]
+
+    @override
+    def __repr__(self) -> str:
+        """Canonical: causes sorted (a frozenset's order changes from process to process)."""
+        return f"Activation(t={self.t}, causes={{{', '.join(sorted(map(repr, self.causes)))}}})"
 
     @property
     def started(self) -> bool:
