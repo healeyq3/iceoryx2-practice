@@ -51,8 +51,13 @@ def _show(value: Any) -> str:
     return repr(value)
 
 
-def print_record(r: TickRecord, t0: int = 0) -> None:
-    produced = {k: v for k, v in vars(r.outputs).items() if v}
+def _shown(show: set[str], node: str, port: str) -> bool:
+    """`--show NODE` shows all of a node's ports; `--show NODE.PORT` one port. Nothing given: all."""
+    return not show or node in show or f"{node}.{port}" in show
+
+
+def print_record(r: TickRecord, t0: int = 0, show: set[str] = set()) -> None:
+    produced = {k: v for k, v in vars(r.outputs).items() if v and _shown(show, r.node, k)}
     if produced:
         shown = ", ".join(f"{k}=[{', '.join(_show(x) for x in v)}]" for k, v in produced.items())
         print(f"k={r.k:3d}  t={(r.t - t0) / NS_PER_S:6.2f}s  {r.node:18s} {shown}", flush=True)
@@ -156,7 +161,7 @@ def main() -> None:
     p_group.add_argument("--quiet", action="store_true", help="do not print tick records")
     p_lock = sub.add_parser("lockstep", parents=[common], help="all nodes, one process, simulated time")
     p_lock.add_argument("--ticks", type=int, default=100)
-    p_lock.add_argument("--show", action="append", default=[], help="print only these nodes (repeatable)")
+    p_lock.add_argument("--show", action="append", default=[], metavar="NODE[.PORT]", help="print only these nodes or ports (repeatable)")
     p_launch = sub.add_parser("launch", parents=[common], help="all nodes, one process each, real time")
     p_launch.add_argument("--seconds", type=float, help="stop after this long (default: on Ctrl+C)")
     p_launch.add_argument("--show", action="append", default=[], help="print only these nodes (repeatable)")
@@ -196,7 +201,7 @@ def main() -> None:
         show = set(args.show)
         run_lockstep(
             instances, ManualClock(), cfg.run.period_ns, args.ticks,
-            on_tick=lambda r: print_record(r) if not show or r.node in show else None,
+            on_tick=lambda r: print_record(r, show=show),
         )  # fmt: skip
 
 

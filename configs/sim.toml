@@ -1,33 +1,68 @@
-# Overlay: the sim world and a fake control unit close the loop (docs/about-larry.md §7).
-#   uv run python -m larry.run lockstep -O configs/sim.toml
+# Overlay: the mission logic in a closed loop with the sim world, a fake control
+# unit, and a scripted operator (docs/about-larry.md §7, docs/mission.md).
+#   uv run python -m larry.run lockstep -O configs/sim.toml --ticks 250 --show mission
 #
-# Larry cruises toward a wall; the sim world stands in for the ultrasonic
-# sensor pipeline, the emergency brake fires, the fake control unit stops Larry.
+# The mission: start up at base (0, 0), task at (40, 0), leave base. The control
+# unit drives Larry out of the base and hands over; the planner drives toward
+# the task. A wall at x = 25 m is in the way: the planner slows down, the
+# emergency brake fires, and the mission goes to CONTROLLED_STOP.
+# Battery-low variant: configs/battery_low.toml. MAVLink variant: configs/sim_mavlink.toml.
 
 [run]
 node_packages = ["fakes.nodes"]   # fake.* kinds (allowlisted in larry.config)
 
 [services]
-guidance             = { stream = "larry::Guidance" }     # MU -> control unit
-vehicle_state        = { stream = "larry::State" }        # control unit -> MU (R-F-02)
+# Mission unit.
+lidar_distance       = { stream = "larry::Distance" }          # lidar pipeline output
+battery              = { stream = "larry::Battery" }
+obstacle             = { stream = "larry::Obstacle" }          # fused
+mission              = { stream = "larry::Mission" }
+phase_changes        = { stream = "larry::PhaseChange" }
+guidance             = { stream = "larry::Guidance" }          # MU -> control unit
+maneuver_request     = { stream = "larry::ManeuverRequest" }   # MU -> control unit (handover)
+vehicle_state        = { stream = "larry::State" }             # control unit -> MU (R-F-02)
+control_unit_status  = { stream = "larry::ControlUnitStatus" } # control unit -> MU (handover ack)
+operator_commands    = { stream = "larry::OperatorCommand" }
+command_verdicts     = { stream = "larry::CommandVerdict" }
 # Sim-internal: between the world and the fake control unit, never MU services.
 sim_truth            = { stream = "larry::State" }
 sim_actuation        = { stream = "larry::Actuation" }
 system_health_events = { event  = "larry::HealthEvent" }
 
+# --- mission unit ------------------------------------------------------------------
+
+[nodes.obstacle_fusion]
+kind   = "perception.obstacle_fusion"
+params = { max_age_s = 0.25 }
+wiring = { ultrasonic = "distance_to_obstacle", lidar = "lidar_distance", obstacle = "obstacle" }
+
+[nodes.mission]
+kind   = "mission.state_machine"
+params = { base_x_m = 0.0, base_y_m = 0.0, arrive_radius_m = 0.5, arrive_speed_mps = 0.2, battery_low = 0.2 }
+wiring = { commands = "operator_commands", vehicle_state = "vehicle_state", cu_status = "control_unit_status", battery = "battery", brake = "emergency_brake", mission = "mission", maneuver = "maneuver_request", verdicts = "command_verdicts", transitions = "phase_changes" }
+
+# Replaceable by `kind = "guidance.cruise"` (same `guidance` port).
+[nodes.planner]
+kind   = "guidance.straight_line"
+params = { cruise_mps = 2.0, decel_mps2 = 0.5, approach_gain_per_s = 0.5, obstacle_margin_m = 2.0, obstacle_decel_mps2 = 0.5 }
+wiring = { mission = "mission", vehicle_state = "vehicle_state", obstacle = "obstacle", guidance = "guidance" }
+
+# --- the fake vehicle: sim world and control unit -------------------------------------
+
 # The sim world replaces the sensor: a `kind` change replaces params and wiring.
 [nodes.ultrasonic_sensor]
 kind   = "fake.sim.world"
-params = { start_x_m = 5.0, wall_x_m = 20.0, threshold_m = 5.0, noise_m = 0.02, seed = 0 }
-wiring = { distance = "distance_to_obstacle", alarms = "distance_alarms", truth = "sim_truth", health = "system_health_events", actuation = "sim_actuation" }
-
-# Stand-in guidance until the planner exists (step 5).
-[nodes.cruise]
-kind   = "guidance.cruise"
-params = { velocity_x_mps = 2.0, velocity_y_mps = 0.0 }
-wiring = { guidance = "guidance" }
+params = { start_x_m = 0.0, wall_x_m = 25.0, threshold_m = 5.0, noise_m = 0.02, lidar_range_m = 40.0, lidar_noise_m = 0.05, battery_initial = 1.0, battery_drain_per_s = 0.001, battery_drain_per_m = 0.005, seed = 0 }
+wiring = { distance = "distance_to_obstacle", alarms = "distance_alarms", lidar = "lidar_distance", battery = "battery", truth = "sim_truth", health = "system_health_events", actuation = "sim_actuation" }
 
 [nodes.control_unit]
 kind   = "fake.control_unit"
-params = { gain_per_s = 2.0, max_accel_mps2 = 1.0, brake_decel_mps2 = 6.0, seed = 0 }
-wiring = { guidance = "guidance", brake = "emergency_brake", truth = "sim_truth", actuation = "sim_actuation", state = "vehicle_state" }
+params = { gain_per_s = 2.0, max_accel_mps2 = 1.0, brake_decel_mps2 = 6.0, leave_distance_m = 3.0, leave_speed_mps = 1.0, seed = 0 }
+wiring = { guidance = "guidance", brake = "emergency_brake", maneuver = "maneuver_request", truth = "sim_truth", actuation = "sim_actuation", state = "vehicle_state", status = "control_unit_status" }
+
+# --- the fake operator, straight on the bus (no link) ------------------------------------
+
+[nodes.operator]
+kind   = "fake.operator.bus"
+params = { script = "0.5 start_up; 1.0 task 40 0; 1.5 leave_base", retry_s = 1.0 }
+wiring = { verdicts = "command_verdicts", commands = "operator_commands" }

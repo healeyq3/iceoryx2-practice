@@ -3,7 +3,8 @@ lockstep and tests) and the interactive CLI (`python -m fakes.operator_cli`).
 
 Pure: `step` takes the frames that arrived and the commands to send now, and
 returns the frames to send plus human-readable events (acks, telemetry).
-Commands are retried until acknowledged (larry.mavlink.reliable.Outbox).
+Commands are retried until acknowledged (larry.mavlink.reliable.Outbox). An ack
+with TEMPORARILY_REJECTED ("valid later", E-15) does not end the retries.
 """
 
 from dataclasses import dataclass, field
@@ -72,8 +73,10 @@ def step(
             cid = command_id(m)
             if any(p.command_id == cid for p in outbox.pending):
                 name = dict(sent).get(cid, "?")
-                events.append(f"ack #{cid} {name}: {RESULTS.get(m.result, m.result)}")
-            outbox = outbox.acked(cid)
+                later = m.result == dialect.MAV_RESULT_TEMPORARILY_REJECTED
+                events.append(f"ack #{cid} {name}: {RESULTS.get(m.result, m.result)}{' (will retry)' if later else ''}")
+            if m.result != dialect.MAV_RESULT_TEMPORARILY_REJECTED:
+                outbox = outbox.acked(cid)
         elif isinstance(m, LarryStatus):
             events.append(
                 f"status: phase={PHASES.get(m.phase, m.phase)} health={m.health:#x} "

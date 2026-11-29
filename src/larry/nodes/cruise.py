@@ -1,9 +1,10 @@
-"""Cruise: a stand-in guidance source until mission logic exists (step 5).
+"""Cruise: a constant velocity setpoint every tick on port `guidance`.
 
-Publishes a constant velocity setpoint every tick on port `guidance`. The
-planner and trajectory nodes of step 5 replace it. It knows nothing about
-obstacles: stopping is the emergency brake's job, and the control unit gives
-the brake priority over guidance.
+The simplest guidance source, for tests and experiments. In the sim it can
+replace the planner (`guidance.straight_line`, same port): set the planner's
+`kind` to `guidance.cruise`. The control unit follows guidance only while the
+MU has authority. Cruise knows nothing about goals or obstacles: stopping is
+the emergency brake's job, and the control unit gives the brake priority.
 """
 
 from dataclasses import dataclass

@@ -11,7 +11,6 @@
 requires = ["sim.toml"]
 
 [services]
-operator_commands = { stream = "larry::OperatorCommand" }
 # Links (MAVLink frames; see [links]). uplink: towards the peer; downlink: back to the MU.
 cu_uplink         = { stream = "larry::MavlinkFrame" }
 cu_downlink       = { stream = "larry::MavlinkFrame" }
@@ -21,6 +20,8 @@ op_downlink       = { stream = "larry::MavlinkFrame" }   # MU -> operator
 cu_guidance       = { stream = "larry::Guidance" }
 cu_brake          = { stream = "larry::BrakeCommand" }
 cu_state          = { stream = "larry::State" }
+cu_maneuver       = { stream = "larry::ManeuverRequest" }
+cu_status         = { stream = "larry::ControlUnitStatus" }
 
 [links]
 cu_uplink   = { udp = "127.0.0.1:14601" }
@@ -33,12 +34,12 @@ op_downlink = { udp = "127.0.0.1:14604", loss = 0.3, seed = 2 }
 [nodes.cu_bridge]
 kind   = "bridge.control_unit"
 params = { heartbeat_s = 1.0, retry_s = 0.3 }
-wiring = { guidance = "guidance", brake = "emergency_brake", downlink = "cu_downlink", uplink = "cu_uplink", vehicle_state = "vehicle_state" }
+wiring = { guidance = "guidance", brake = "emergency_brake", maneuver = "maneuver_request", downlink = "cu_downlink", uplink = "cu_uplink", vehicle_state = "vehicle_state", cu_status = "control_unit_status" }
 
 [nodes.operator_bridge]
 kind   = "bridge.operator"
 params = { heartbeat_s = 1.0, telemetry_s = 1.0 }
-wiring = { uplink = "op_uplink", downlink = "op_downlink", vehicle_state = "vehicle_state", distance = "distance_to_obstacle", brake = "emergency_brake", commands = "operator_commands" }
+wiring = { uplink = "op_uplink", downlink = "op_downlink", vehicle_state = "vehicle_state", mission = "mission", obstacle = "obstacle", verdicts = "command_verdicts", commands = "operator_commands" }
 
 # --- the fake vehicle: the control unit now talks to its MAVLink side -----------------
 
@@ -46,15 +47,17 @@ wiring = { uplink = "op_uplink", downlink = "op_downlink", vehicle_state = "vehi
 guidance = "cu_guidance"
 brake    = "cu_brake"
 state    = "cu_state"
+maneuver = "cu_maneuver"
+status   = "cu_status"
 
 [nodes.cu_link]
 kind   = "fake.control_unit.link"
 params = { heartbeat_s = 1.0, heartbeat_timeout_s = 3.0 }
-wiring = { uplink = "cu_uplink", downlink = "cu_downlink", state = "cu_state", guidance = "cu_guidance", brake = "cu_brake" }
+wiring = { uplink = "cu_uplink", downlink = "cu_downlink", state = "cu_state", status = "cu_status", guidance = "cu_guidance", brake = "cu_brake", maneuver = "cu_maneuver" }
 
-# --- the fake operator (scripted; or run `python -m fakes.operator_cli` and --exclude operator) ---
+# --- the fake operator, over the lossy link (scripted; or run `python -m fakes.operator_cli` and --exclude operator) ---
 
 [nodes.operator]
 kind   = "fake.operator"
-params = { script = "1.0 start_up; 2.0 leave_base; 3.0 task 30 0", retry_s = 1.0 }
+params = { script = "0.5 start_up; 1.0 task 40 0; 1.5 leave_base", retry_s = 1.0 }
 wiring = { uplink = "op_uplink", downlink = "op_downlink" }

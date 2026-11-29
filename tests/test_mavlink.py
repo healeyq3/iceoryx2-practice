@@ -42,7 +42,19 @@ from larry.mavlink.translate import (
     state_from_mavlink,
     state_to_mavlink,
 )
-from larry.messages import BrakeCommand, Distance, Guidance, Header, MavlinkFrame, OperatorCommand, OperatorCommandKind, State
+from larry.messages import (
+    BrakeCommand,
+    CommandResult,
+    Distance,
+    Guidance,
+    Header,
+    Maneuver,
+    MavlinkFrame,
+    OperatorCommand,
+    OperatorCommandKind,
+    Phase,
+    State,
+)
 from larry.node import AbstractNode
 from larry.nodes.cu_bridge import BridgeState, ControlUnitBridge
 from larry.nodes.cu_bridge import Inputs as BridgeInputs
@@ -57,6 +69,7 @@ from larry.transports.udp import UdpLink
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE, MAV = ROOT / "configs" / "larry.toml", ROOT / "configs" / "sim_mavlink.toml"
+BATTERY = ROOT / "configs" / "battery_low.toml"
 PERIOD = NS_PER_S // 10
 T = 1_000 * NS_PER_S  # some tick time, whole milliseconds
 _unique = itertools.count()
@@ -92,6 +105,7 @@ def test_larry_ids_are_free_in_pymavlink_all() -> None:
     from pymavlink.dialects.v20 import all as everything
 
     assert dialect.MAVLink_larry_status_message.id not in everything.mavlink_map
+    assert dialect.MAVLink_larry_cu_status_message.id not in everything.mavlink_map
     ours = {v for k, v in vars(dialect).items() if k.startswith("LARRY_CMD_")}
     assert not ours & set(everything.enums["MAV_CMD"])
 
@@ -265,9 +279,13 @@ def transports(kind: str) -> Any:
 
 
 def mav_trace(
-    ticks: int = 120, kind: str = "memory", override: dict[str, Any] | None = None, replace: Instance | None = None
+    ticks: int = 120,
+    kind: str = "memory",
+    override: dict[str, Any] | None = None,
+    replace: Instance | None = None,
+    overlays: tuple[Path, ...] = (MAV,),
 ) -> list[TickRecord]:
-    cfg = load(BASE, MAV, override=override)
+    cfg = load(BASE, *overlays, override=override)
     graph = cfg.graph if replace is None else cfg.graph.replace(replace.name, replace)
     make = with_links(cfg, transports(kind), udp=False)
     trace: list[TickRecord] = []
@@ -287,19 +305,39 @@ def final_truth(trace: list[TickRecord]) -> State:
     return outputs(trace, "ultrasonic_sensor", "truth")[-1]
 
 
-def test_over_mavlink_larry_still_stops_before_the_wall() -> None:
-    trace = mav_trace(ticks=120)
+def phases(trace: list[TickRecord]) -> list[Phase]:
+    return [Phase(c.phase) for c in outputs(trace, "mission", "transitions")]
+
+
+def test_over_mavlink_obstacle_case() -> None:
+    trace = mav_trace(ticks=260)
+    assert phases(trace) == [Phase.READY, Phase.LEAVE_BASE, Phase.DRIVE_TO_TASK, Phase.CONTROLLED_STOP]
     [brake] = outputs(trace, "cu_link", "brake")  # the brake crossed the link, once
     assert brake.engaged
     final = final_truth(trace)
-    assert abs(final.velocity[0]) < 0.01 and 16.0 < final.position[0] < 19.0
+    assert abs(final.velocity[0]) < 0.01 and 20.0 < final.position[0] < 24.0  # wall at 25 m
     assert not outputs(trace, "ultrasonic_sensor", "health")  # no WALL_WAS_HIT
     assert outputs(trace, "cu_bridge", "vehicle_state")  # R-F-02: state came back over the link
+    # The handover crossed the link both ways: each maneuver change once (the first: the
+    # initial HOLD), and the CU's LEAVE_BASE "done" came back.
+    requests = [m for m in received(trace, "cu_link", "uplink") if isinstance(m, CommandLong) and m.command == dialect.LARRY_CMD_MANEUVER]
+    M = dialect
+    assert [int(m.param2) for m in requests] == [M.LARRY_MANEUVER_HOLD, M.LARRY_MANEUVER_LEAVE_BASE, M.LARRY_MANEUVER_FOLLOW_GUIDANCE, M.LARRY_MANEUVER_HOLD]
+    assert any(s.done and Maneuver(s.maneuver) is Maneuver.LEAVE_BASE for s in outputs(trace, "cu_bridge", "cu_status"))
+
+
+def test_over_mavlink_battery_low_case() -> None:
+    trace = mav_trace(ticks=300, overlays=(MAV, BATTERY))
+    assert phases(trace) == [Phase.READY, Phase.LEAVE_BASE, Phase.DRIVE_TO_TASK, Phase.RETURN_TO_BASE, Phase.IDLE_AT_BASE]
+    assert abs(final_truth(trace).position[0]) < 0.5
+    statuses = [m for m in received(trace, "operator", "downlink") if isinstance(m, LarryStatus)]
+    assert statuses[-1].phase == dialect.LARRY_PHASE_IDLE_AT_BASE  # telemetry, over the lossy link
+    assert any(m.health & dialect.LARRY_HEALTH_BATTERY_LOW for m in statuses)
 
 
 @pytest.mark.parametrize("kind", ["iceoryx2", "zmq"])
 def test_mavlink_lockstep_traces_are_identical_across_transports(kind: str) -> None:
-    reference, other = mav_trace(ticks=60), mav_trace(ticks=60, kind=kind)
+    reference, other = mav_trace(ticks=100), mav_trace(ticks=100, kind=kind)
     assert len(reference) == len(other)
     for ra, rb in zip(reference, other):
         assert ra == rb, f"{kind} diverged at k={ra.k} node={ra.node}"
@@ -311,18 +349,43 @@ LOSSY = {
 }
 
 
-def test_commands_are_delivered_once_and_acked_under_seeded_loss() -> None:
+def verdicts(trace: list[TickRecord]) -> list[tuple[int, CommandResult]]:
+    return [(v.command_id, CommandResult(v.result)) for v in outputs(trace, "mission", "verdicts")]
+
+
+def test_commands_are_judged_once_and_acked_with_the_verdict_under_seeded_loss() -> None:
     trace = mav_trace(ticks=200, override=LOSSY)
     delivered = outputs(trace, "operator_bridge", "commands")
     ids = [c.command_id for c in delivered]
     assert sorted(ids) == [1, 2, 3, 4, 5]  # each once, despite retransmissions
     assert ids != sorted(ids)  # with this seed, loss reorders them: the ID, not arrival order, identifies a command
     assert {c.command_id: OperatorCommandKind(c.kind) for c in delivered}[3] is OperatorCommandKind.TASK
+    assert sorted(verdicts(trace)) == [(i, CommandResult.ACCEPTED) for i in range(1, 6)]
     acks = {command_id(m) for m in received(trace, "operator", "downlink") if isinstance(m, CommandAck)}
     assert acks == {1, 2, 3, 4, 5}  # the operator heard an ack for every command
     sent = [m for r in trace if r.node == "operator" for m in unpack(r.outputs.uplink) if isinstance(m, CommandLong)]
     assert any(m.confirmation > 0 for m in sent)  # loss forced retries
     assert mav_trace(ticks=200, override=LOSSY) == trace  # and the run is reproducible
+
+
+OVERTAKEN = {
+    "links": {"op_uplink": {"loss": 0.5, "seed": 1}, "op_downlink": {"loss": 0.5, "seed": 101}},
+    "nodes": {"operator": {"params": {"script": "0.5 start_up; 0.5 leave_base; 1.0 task 30 0"}}},
+}
+
+
+def test_a_command_that_overtakes_its_predecessor_is_retried_later() -> None:
+    # E-15: with this seed, LEAVE_BASE (#2) arrives before START_UP (#1).
+    trace = mav_trace(ticks=80, override=OVERTAKEN)
+    assert verdicts(trace) == [
+        (3, CommandResult.ACCEPTED),  # TASK: valid at base
+        (2, CommandResult.TEMPORARILY_REJECTED),  # LEAVE_BASE before START_UP: "valid later"
+        (1, CommandResult.ACCEPTED),
+        (2, CommandResult.ACCEPTED),  # the operator's retry, delivered again
+    ]
+    acks = [(command_id(m), m.result) for m in received(trace, "operator", "downlink") if isinstance(m, CommandAck)]
+    assert (2, dialect.MAV_RESULT_TEMPORARILY_REJECTED) in acks and acks[-1] == (2, dialect.MAV_RESULT_ACCEPTED)
+    assert phases(trace)[:2] == [Phase.READY, Phase.LEAVE_BASE]
 
 
 def test_telemetry_is_latest_value() -> None:
@@ -358,13 +421,15 @@ class DiesAt(AbstractNode[BridgeState, BridgeInputs, BridgeOutputs]):
 
 def test_mission_unit_heartbeat_loss_makes_a_controlled_stop() -> None:
     wiring = load(BASE, MAV).graph.instance("cu_bridge").wiring
-    trace = mav_trace(ticks=120, replace=Instance(DiesAt(ControlUnitBridge(), die_at_s=2.0), wiring))
+    trace = mav_trace(ticks=200, replace=Instance(DiesAt(ControlUnitBridge(), die_at_s=12.0), wiring))
     final = final_truth(trace)
-    # Dies at 2 s (x ~ 6.5 m); the CU notices 3 s later (x ~ 12.5 m) and stops gently.
-    assert abs(final.velocity[0]) < 0.01 and final.position[0] < 14.5  # short of the brake threshold (15 m)
+    # Dies at 12 s, driving (x ~ 9 m); the CU notices 3 s later (x ~ 15 m) and stops gently.
+    assert phases(trace)[:3] == [Phase.READY, Phase.LEAVE_BASE, Phase.DRIVE_TO_TASK]
+    assert abs(final.velocity[0]) < 0.01 and final.position[0] < 19.5  # short of the brake threshold (20 m)
     assert not outputs(trace, "cu_link", "brake")  # by itself: no emergency brake involved
-    after = [g for r in trace if r.node == "cu_link" and r.t > 6.5 * NS_PER_S for g in r.outputs.guidance]
-    assert after and all(tuple(g.velocity) == (0.0, 0.0) for g in after)
+    after = [r.outputs for r in trace if r.node == "cu_link" and r.t > 15.5 * NS_PER_S]
+    assert after and all(tuple(o.guidance[0].velocity) == (0.0, 0.0) for o in after)
+    assert all(Maneuver(o.maneuver[0].maneuver) is Maneuver.HOLD for o in after)
 
 
 def test_controlled_stop_latches_and_waits_for_the_first_heartbeat() -> None:
@@ -373,7 +438,7 @@ def test_controlled_stop_latches_and_waits_for_the_first_heartbeat() -> None:
     _, setpoint = pack([guidance_to_mavlink(Guidance(velocity=(2.0, 0.0)), OPERATOR)], MISSION_UNIT, 1, 0)
 
     def go(state: LinkState, frames: tuple[MavlinkFrame, ...], t_s: float) -> tuple[LinkState, float]:
-        state, out = link.step(state, LinkInputs(frames, ()), round(t_s * NS_PER_S))
+        state, out = link.step(state, LinkInputs(frames, (), ()), round(t_s * NS_PER_S))
         return state, out.guidance[-1].velocity[0]
 
     state, vx = go(link.init(), setpoint, 0.0)
@@ -392,24 +457,28 @@ def test_controlled_stop_latches_and_waits_for_the_first_heartbeat() -> None:
 @pytest.mark.skipif(os.environ.get("LARRY_SKIP_PROCESS_TESTS") == "1", reason="multi-process test disabled")
 def test_free_running_over_udp_with_operator_cli(tmp_path: Path) -> None:
     overlay = tmp_path / "fast.toml"
-    overlay.write_text(
-        "[nodes.ultrasonic_sensor.params]\nstart_x_m = 12.0\n"
+    overlay.write_text(  # a short mission in real time: leave 1 m, then a wall 7 m from base (brake 3.5 m before it)
+        "[nodes.ultrasonic_sensor.params]\nwall_x_m = 7.0\n[nodes.emergency_brake.params]\nthreshold_m = 3.5\n"
+        "[nodes.control_unit.params]\nleave_distance_m = 1.0\n"
         "[nodes.operator.params]\nretry_s = 0.2\n"  # many retries in a short test: acks are near-certain
     )
     cfg = ["-O", str(MAV), "-O", str(overlay)]
+    log = (tmp_path / "system.log").open("w+")  # a file, not a pipe: a full pipe would stall the processes
     system = subprocess.Popen(
         [sys.executable, "-m", "larry.run", "launch", *cfg, "--group", "ultrasonic_sensor,control_unit,cu_link",
-         "--exclude", "operator", "--seconds", "6", "--show", "emergency_brake", "--show", "ultrasonic_sensor"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT,
+         "--exclude", "operator", "--seconds", "15", "--show", "emergency_brake", "--show", "ultrasonic_sensor"],
+        stdout=log, stderr=subprocess.STDOUT, text=True, cwd=ROOT,
     )  # fmt: skip
     operator = subprocess.run(
-        [sys.executable, "-m", "fakes.operator_cli", *cfg, "--send", "start_up", "--send", "task 30 0", "--seconds", "5"],
+        [sys.executable, "-m", "fakes.operator_cli", *cfg, "--send", "start_up", "--send", "task 30 0", "--send", "leave_base", "--seconds", "13"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=ROOT, timeout=30,
     )  # fmt: skip
-    out, err = system.communicate(timeout=30)
-    assert system.returncode == 0, err
+    system.wait(timeout=30)
+    out = log.read() if log.seek(0) == 0 else ""
+    assert system.returncode == 0, out
     assert "ack #1 START_UP: ACCEPTED" in operator.stdout and "ack #2 TASK: ACCEPTED" in operator.stdout, operator.stdout
-    assert "status: phase=UNKNOWN" in operator.stdout and "state: x=" in operator.stdout
+    assert "ack #3 LEAVE_BASE: ACCEPTED" in operator.stdout, operator.stdout  # maybe after TEMPORARILY_REJECTED
+    assert "status: phase=CONTROLLED_STOP" in operator.stdout and "state: x=" in operator.stdout, operator.stdout
     assert "emergency_brake    brake=[BrakeCommand(" in out and "WALL_WAS_HIT" not in out
     positions = [float(x) for x in re.findall(r"truth=\[State\(header=Header\(stamp_ns=\d+\), position=\[([\d.]+),", out)]
-    assert positions and 15.0 < positions[-1] < 19.0
+    assert positions and 3.5 < positions[-1] < 6.5

@@ -1,0 +1,12 @@
+# Overlay over sim.toml: the battery-low case (R-F-05).
+#   uv run python -m larry.run lockstep -O configs/battery_low.toml --ticks 300 --show mission
+#
+# The battery starts at 25 % and drains with distance. It drops below the
+# mission's 20 % threshold on the way to the task, well before the wall. The
+# mission returns to base, and Larry is idle at base again.
+
+[overlay]
+requires = ["sim.toml"]
+
+[nodes.ultrasonic_sensor.params]
+battery_initial = 0.25
