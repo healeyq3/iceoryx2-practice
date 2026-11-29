@@ -32,6 +32,7 @@ class Endpoint:
 MISSION_UNIT = Endpoint(1, dialect.MAV_COMP_ID_ONBOARD_COMPUTER)
 CONTROL_UNIT = Endpoint(2, dialect.MAV_COMP_ID_AUTOPILOT1)
 OPERATOR = Endpoint(255, dialect.MAV_COMP_ID_MISSIONPLANNER)
+LOCKSTEP = Endpoint(250, dialect.MAV_COMP_ID_SYSTEM_CONTROL)  # LARRY_TICK markers of lockstep links (sim only)
 
 
 def encode(msg: MavMessage, src: Endpoint, seq: int) -> bytes:

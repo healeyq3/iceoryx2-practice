@@ -47,6 +47,7 @@ from larry.ports import (
     StreamIn,
     StreamOut,
 )
+from larry.transports.tick import TickGate
 
 _DATA, _END = b"D", b"E"
 _I64 = struct.Struct("<q")
@@ -170,7 +171,7 @@ class _Writer:
 
 @final
 class _Reader:
-    __slots__ = ('_net', 'endpoint', '_type_name', '_size', '_sock', '_pending', '_ended', '_takes')
+    __slots__ = ('_net', 'endpoint', '_type_name', '_size', '_sock', '_gate', '_arrived')
 
     def __init__(self, net: Network, endpoint: str, type_name: bytes, size: int | None) -> None:
         self._net = net
@@ -181,9 +182,9 @@ class _Reader:
         self._sock.setsockopt(zmq.RCVHWM, 0)
         self._sock.connect(endpoint)  # fine before the writer binds; ZMQ retries
         self._sock.setsockopt(zmq.SUBSCRIBE, b"")
-        self._pending: list[tuple[int, bytes]] = []
-        self._ended = -1  # highest end-of-tick seq received
-        self._takes = 0
+        # lockstep: tick-gated (larry.transports.tick); free-running: everything that arrived
+        self._gate: TickGate[bytes] | None = TickGate(endpoint) if net.lockstep else None
+        self._arrived: list[bytes] = []
 
     def _recv(self, timeout_ms: int) -> bool:
         if not self._sock.poll(timeout_ms):
@@ -194,29 +195,27 @@ class _Reader:
         if self._size is not None and kind == _DATA and len(payload) != self._size:
             raise TypeError(f"{self.endpoint}: payload is {len(payload)} bytes, expected {self._size}")
         (seq,) = _I64.unpack(seq_b)
-        if kind == _END:
-            self._ended = max(self._ended, seq)
+        if self._gate is None:
+            if kind == _DATA:
+                self._arrived.append(payload)
+        elif kind == _END:
+            self._gate.end(seq)
         else:
-            self._pending.append((seq, payload))
+            self._gate.data(seq, payload)
         return True
 
     def collect(self) -> list[bytes]:
         """Payloads for this take (see module docstring, point 4)."""
-        if self._net.lockstep:
-            need = self._takes - 1  # the k-th take wants everything up to tick k-1
-            if self._net.has_writer(self.endpoint):
-                while self._ended < need:
-                    if not self._recv(self._net.timeout_ms):
-                        raise TimeoutError(f"{self.endpoint}: no end-of-tick {need}")
-            ready = [p for s, p in self._pending if s <= need]
-            self._pending = [(s, p) for s, p in self._pending if s > need]
-        else:
+        if self._gate is None:
             while self._recv(0):
                 pass
-            ready = [p for _, p in self._pending]
-            self._pending = []
-        self._takes += 1
-        return ready
+            ready, self._arrived = self._arrived, []
+            return ready
+        if self._net.has_writer(self.endpoint):  # the k-th take wants everything up to tick k-1
+            while not self._gate.complete:
+                if not self._recv(self._net.timeout_ms):
+                    raise TimeoutError(f"{self.endpoint}: no end-of-tick {self._gate.need}")
+        return self._gate.release()
 
 
 @final

@@ -20,7 +20,7 @@ from larry.clock import NS_PER_S, ManualClock
 from larry.messages import Distance, DistanceEvent
 from larry.ports import AbstractTransport, EventIn, EventOut, StreamIn, StreamOut, input_ports
 from larry.runtime import TickRecord, TickSync, run_lockstep, run_node
-from larry.transports.iox import IoxTransport
+from larry.transports.iox import IoxLockstepTransport, IoxTransport
 from larry.transports.memory import Bus
 from larry.transports.zeromq import Network
 
@@ -39,12 +39,23 @@ def iox_transports() -> Any:
     return lambda name: IoxTransport(f"{name}_{next(_unique)}", iox2.ServiceType.Local)
 
 
+def iox_lockstep_transports() -> Any:
+    # Across processes (larry.cosim), here in one: tick-tagged samples and end-of-tick markers.
+    namespace = f"test_{next(_unique)}/"
+    return lambda name: IoxLockstepTransport(name, namespace, iox2.ServiceType.Local)
+
+
 def zmq_transports() -> Any:
     net = Network(lockstep=True)  # fresh temp dir of ipc:// endpoints per test
     return lambda name: net.transport(name)
 
 
-TRANSPORTS = {"memory": memory_transports, "iceoryx2": iox_transports, "zmq": zmq_transports}
+TRANSPORTS = {
+    "memory": memory_transports,
+    "iceoryx2": iox_transports,
+    "iceoryx2-lockstep": iox_lockstep_transports,
+    "zmq": zmq_transports,
+}
 
 
 def lockstep_trace(make: Any, ticks: int = 100, seed: int = 0) -> list[TickRecord]:
@@ -69,7 +80,7 @@ def test_lockstep_brakes_once_after_obstacle_gets_close(kind: str) -> None:
     assert 75 <= rec.k <= 78
 
 
-@pytest.mark.parametrize("kind", ["iceoryx2", "zmq"])
+@pytest.mark.parametrize("kind", ["iceoryx2", "iceoryx2-lockstep", "zmq"])
 def test_transports_give_identical_traces(kind: str) -> None:
     reference = lockstep_trace(TRANSPORTS["memory"]())
     other = lockstep_trace(TRANSPORTS[kind]())
