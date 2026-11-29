@@ -2,7 +2,7 @@
 
 A node declares its ports as `Annotated` fields on its Inputs and Outputs
 dataclasses. The field name is the port name. The annotation gives both the
-Python type the step function sees and the port spec the runner needs:
+Python type the step function sees and the port spec the NodeRunner needs:
 
     @final
     @dataclass(frozen=True, slots=True)

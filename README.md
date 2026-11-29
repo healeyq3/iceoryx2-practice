@@ -9,7 +9,7 @@ It started from the iceoryx2 book's "A Robot Nervous System" tutorial (that code
 
 ## Running
 
-The same node code runs in every mode; only the runner and the source of time change.
+The same node code runs in every mode; only what owns time changes (the conductor in sim, a clock in real time).
 One node per process: the launcher creates the iceoryx2 services, then starts one process per node.
 
 ```sh
@@ -47,7 +47,7 @@ uv run python -m larry.mavlink.gen
 |---|---|
 | `larry.node`, `larry.ports`, `larry.triggers` | the node contract: a step function, its ports (data flow), its triggers (control flow) |
 | `larry.nodes` | the mission unit's nodes |
-| `larry.host` | one node bound to one transport: step, then commit |
+| `larry.runner` | one node bound to one transport: step, then commit |
 | `larry.sim` | the conductor: logical time, instants, waves |
 | `larry.realtime` | one node's real-time loop |
 | `larry.launch`, `larry.proc`, `larry.remote` | processes: services first, one process per node, the conductor's control channel |

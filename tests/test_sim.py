@@ -7,7 +7,7 @@ import pytest
 from toys import MS, Brake, Client, Echo, Phases, Raiser, Sensor, Server, Waker, Watch, AlarmLog
 
 from larry.graph import EventService, Graph, Instance, RequestService, StateService, StreamService
-from larry.host import ContractError, StepRecord
+from larry.runner import ContractError, StepRecord
 from larry.messages import Alarm, BrakeCommand, CommandResult, CommandVerdict, Distance, Mission, OperatorCommand
 from larry.ports import Latest
 from larry.sim import Wave, ZeroDelayLoop, local

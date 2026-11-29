@@ -1,14 +1,14 @@
 """The conductor's control channel to a node process (sim across processes).
 
     conductor (larry.sim)  --pipe-->  node process (larry.proc --control R,W)
-         RemoteHost                        serve(NodeHost)
+         RemoteRunner                        serve(NodeRunner)
 
 One JSON line per command, one per answer. The channel carries times, causes
 and port names only (the Commit report); data goes over iceoryx2, as on the
 vehicle. Commands: start, step(t, causes), commit, stop.
 
 `begin_*` writes the command and returns; `end_*` reads the answer. The
-conductor begins a phase on every host of a wave before it ends any, so the
+conductor begins a phase on every runner of a wave before it ends any, so the
 node processes of a wave run in parallel.
 """
 
@@ -20,8 +20,8 @@ import traceback
 from collections.abc import Sequence
 from typing import IO, Any, final, override
 
-from larry.host import Commit, NodeHost
-from larry.sim import AbstractHost
+from larry.runner import Commit, NodeRunner
+from larry.sim import AbstractNodeRunner
 from larry.triggers import START, WOKE, Activation, Cause, Missed, Start, Tick, Woke, Wrote
 
 
@@ -82,7 +82,7 @@ def decode_commit(d: dict[str, Any]) -> Commit:
 # --- node-process side ------------------------------------------------------------------------
 
 
-def serve(host: NodeHost, commands: IO[str], answers: IO[str]) -> None:
+def serve(runner: NodeRunner, commands: IO[str], answers: IO[str]) -> None:
     """Answer the conductor's commands until `stop` (or the pipe closes)."""
 
     def answer(d: dict[str, Any]) -> None:
@@ -94,20 +94,20 @@ def serve(host: NodeHost, commands: IO[str], answers: IO[str]) -> None:
         try:
             match cmd["op"]:
                 case "start":
-                    host.start()
+                    runner.start()
                     answer({"ok": True})
                 case "step":
-                    host.step(decode_activation(cmd["act"]))
+                    runner.step(decode_activation(cmd["act"]))
                     answer({"ok": True})
                 case "commit":
-                    answer({"commit": encode_commit(host.commit())})
+                    answer({"commit": encode_commit(runner.commit())})
                 case "stop":
                     answer({"ok": True})
                     return
                 case op:
                     raise ValueError(f"unknown command {op!r}")
         except Exception:  # noqa: BLE001  # report to the conductor, which stops the run
-            answer({"error": f"{host.name}: {traceback.format_exc()}"})
+            answer({"error": f"{runner.name}: {traceback.format_exc()}"})
             return
 
 
@@ -115,7 +115,7 @@ def serve(host: NodeHost, commands: IO[str], answers: IO[str]) -> None:
 
 
 @final
-class RemoteHost(AbstractHost):
+class RemoteRunner(AbstractNodeRunner):
     """A node process started with `python -m larry.proc NAME ... --control R,W`."""
 
     __slots__ = ("name", "_proc", "_to", "_from")

@@ -25,7 +25,7 @@ from typing import Literal
 from larry.clock import NS_PER_S, MonotonicClock, Shutdown
 from larry.config import load_artifact
 from larry.graph import Instance
-from larry.host import NodeHost, OnStep, StepRecord, each_step
+from larry.runner import NodeRunner, OnStep, StepRecord, each_step
 from larry.ports import EventIn, ReplyIn, RequestIn, StateIn, StreamIn
 from larry.realtime import run_realtime
 from larry.recording import Recorder
@@ -114,14 +114,14 @@ def main() -> None:
     if args.show:
         hooks.append(printer(instance.name, 0 if sim else clock.now()))  # sim: t is logical, from 0
 
-    host = NodeHost(instance, transport, each_step(hooks))
+    runner = NodeRunner(instance, transport, each_step(hooks))
     if shutdown is None:
         r, w = (int(fd) for fd in args.control.split(","))
         with os.fdopen(r, "r") as commands, os.fdopen(w, "w") as answers:
-            serve(host, commands, answers)
+            serve(runner, commands, answers)
         return
     services, ports_of = watched(instance)
-    stats = run_realtime(host, transport.waiter(services, shutdown.fileno()), clock, shutdown, ports_of)
+    stats = run_realtime(runner, transport.waiter(services, shutdown.fileno()), clock, shutdown, ports_of)
     print(f"{instance.name}: {stats.steps} steps, {stats.missed_ticks} missed ticks, max lag {stats.max_lag / 1e6:.2f} ms", flush=True)
 
 

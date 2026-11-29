@@ -12,7 +12,7 @@ from pathlib import Path
 
 from larry.clock import NS_PER_S
 from larry.config import Resolved, load
-from larry.host import StepRecord
+from larry.runner import StepRecord
 from larry.messages import Alarm, Phase
 from larry.sim import local
 

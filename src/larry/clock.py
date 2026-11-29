@@ -1,6 +1,7 @@
 """Clocks, periodic ticking, and shutdown.
 
-Decision logic never reads a clock (docs/about-larry.md, R-N-03). Runners get a
+Decision logic never reads a clock (docs/about-larry.md, R-N-03). The conductor and the
+real-time loop get a
 `AbstractClock` injected and pass the tick time `t` into the logic.
 
 - `MonotonicClock`: real time (CLOCK_MONOTONIC), for normal runs.
@@ -118,7 +119,7 @@ class MonotonicClock(AbstractClock):
 
     def __init__(self, shutdown: Shutdown | None = None) -> None:
         # Optional: lets a sleep end early on Ctrl+C. The clock never inspects
-        # the signal itself; the runner decides what shutdown means.
+        # the signal itself; the real-time loop decides what shutdown means.
         self._shutdown = shutdown
 
     @override

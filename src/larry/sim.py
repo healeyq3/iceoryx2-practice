@@ -1,8 +1,8 @@
 """The sim conductor: it owns logical time, and nothing else (docs/lockstep.md §5-7).
 
 The conductor holds one Schedule (larry.triggers) per node and talks to one
-host per node. It never sees data: hosts report only which ports they wrote,
-which clients they answered, and their WakeAt request (larry.host.Commit).
+runner per node. It never sees data: runners report only which ports they wrote,
+which clients they answered, and their WakeAt request (larry.runner.Commit).
 
 One instant t:
 
@@ -10,8 +10,8 @@ One instant t:
     repeat (one *wave* per pass):
         due = every node whose schedule is due at t
         if none: the instant is over
-        step phase:   each due host reads its inputs and steps; outputs held     (barrier)
-        commit phase: each due host writes its outputs                            (barrier)
+        step phase:   each due runner reads its inputs and steps; outputs held     (barrier)
+        commit phase: each due runner writes its outputs                            (barrier)
         for each written port: the readers that trigger on it are written at t
                                (so they are due at t: the next wave)
 
@@ -27,9 +27,9 @@ ZeroDelayLoop, naming the nodes. That is a design error in the graph (as an
 algebraic loop is in Simulink): break it with a timer, or by writing only on
 change.
 
-Hosts: LocalHost (in this process, memory bus; tests and quick runs) and, in
-larry.launch, RemoteHost (a node process, over a pipe). Both implement
-AbstractHost, so the conductor does not know which it drives.
+Runners: LocalRunner (in this process, memory bus; tests and quick runs) and, in
+larry.launch, RemoteRunner (a node process, over a pipe). Both implement
+AbstractNodeRunner, so the conductor does not know which it drives.
 """
 
 import abc
@@ -40,7 +40,7 @@ from typing import Final, final, override
 from larry.abstract import Module
 from larry.clock import Time
 from larry.graph import Graph
-from larry.host import Commit, NodeHost, OnStep
+from larry.runner import Commit, NodeRunner, OnStep
 from larry.transports.memory import Bus
 from larry.triggers import Activation, Schedule
 
@@ -51,10 +51,10 @@ class ZeroDelayLoop(RuntimeError):
     pass
 
 
-class AbstractHost(Module, abc.ABC):
+class AbstractNodeRunner(Module, abc.ABC):
     """The conductor's handle on one node. `begin_*` may return before the work is
-    done (a remote host); `end_*` waits for it. The conductor begins a phase on
-    every host of the wave before it ends any, so remote nodes run in parallel."""
+    done (a remote runner); `end_*` waits for it. The conductor begins a phase on
+    every runner of the wave before it ends any, so remote nodes run in parallel."""
 
     __slots__ = ()
 
@@ -81,16 +81,16 @@ class AbstractHost(Module, abc.ABC):
 
 
 @final
-class LocalHost(AbstractHost):
-    __slots__ = ("_host", "_commit")
+class LocalRunner(AbstractNodeRunner):
+    __slots__ = ("_runner", "_commit")
 
-    def __init__(self, host: NodeHost) -> None:
-        self._host = host
+    def __init__(self, runner: NodeRunner) -> None:
+        self._runner = runner
         self._commit: Commit | None = None
 
     @override
     def begin_start(self) -> None:
-        self._host.start()
+        self._runner.start()
 
     @override
     def end_start(self) -> None:
@@ -98,7 +98,7 @@ class LocalHost(AbstractHost):
 
     @override
     def begin_step(self, act: Activation) -> None:
-        self._host.step(act)
+        self._runner.step(act)
 
     @override
     def end_step(self) -> None:
@@ -106,7 +106,7 @@ class LocalHost(AbstractHost):
 
     @override
     def begin_commit(self) -> None:
-        self._commit = self._host.commit()
+        self._commit = self._runner.commit()
 
     @override
     def end_commit(self) -> Commit:
@@ -134,22 +134,22 @@ type OnWave = Callable[[Wave], None]
 
 @final
 class Conductor:
-    """Runs a graph in logical time on the given hosts (one per instance)."""
+    """Runs a graph in logical time on the given runners (one per instance)."""
 
-    __slots__ = ("graph", "hosts", "schedules", "t", "_on_wave")
+    __slots__ = ("graph", "runners", "schedules", "t", "_on_wave")
 
-    def __init__(self, graph: Graph, hosts: Mapping[str, AbstractHost], t0: Time = 0, on_wave: OnWave | None = None) -> None:
-        if missing := sorted({i.name for i in graph.instances} ^ set(hosts)):
-            raise ValueError(f"hosts and graph instances differ: {missing}")
+    def __init__(self, graph: Graph, runners: Mapping[str, AbstractNodeRunner], t0: Time = 0, on_wave: OnWave | None = None) -> None:
+        if missing := sorted({i.name for i in graph.instances} ^ set(runners)):
+            raise ValueError(f"runners and graph instances differ: {missing}")
         self.graph = graph
-        self.hosts = dict(hosts)
+        self.runners = dict(runners)
         self.schedules = {i.name: Schedule.of(i.node.triggers(), t0) for i in graph.instances}
         self.t = t0
         self._on_wave = on_wave
-        for h in self.hosts.values():
-            h.begin_start()
-        for h in self.hosts.values():
-            h.end_start()
+        for r in self.runners.values():
+            r.begin_start()
+        for r in self.runners.values():
+            r.end_start()
 
     def next_time(self) -> Time | None:
         return min((t for s in self.schedules.values() if (t := s.next_time()) is not None), default=None)
@@ -170,12 +170,12 @@ class Conductor:
             if self._on_wave is not None:
                 self._on_wave(Wave(t, n, tuple(stepped)))
             for name, act in acts.items():
-                self.hosts[name].begin_step(act)
+                self.runners[name].begin_step(act)
             for name in acts:
-                self.hosts[name].end_step()
+                self.runners[name].end_step()
             for name in acts:
-                self.hosts[name].begin_commit()
-            commits = {name: self.hosts[name].end_commit() for name in acts}
+                self.runners[name].begin_commit()
+            commits = {name: self.runners[name].end_commit() for name in acts}
             for name, c in commits.items():
                 self.schedules[name].wake_at(c.wake_at)
                 for port in c.written:
@@ -185,12 +185,12 @@ class Conductor:
         raise ZeroDelayLoop(f"t={t}: still stepping after {MAX_WAVES} waves; last wave: {stepped}")
 
     def close(self) -> None:
-        for h in self.hosts.values():
-            h.close()
+        for r in self.runners.values():
+            r.close()
 
 
 def local(graph: Graph, t0: Time = 0, on_step: OnStep | None = None, on_wave: OnWave | None = None) -> Conductor:
     """The whole graph in this process, on one memory bus (a test harness)."""
     bus = Bus()
-    hosts: dict[str, AbstractHost] = {i.name: LocalHost(NodeHost(i, bus.transport(i.name), on_step)) for i in graph.instances}
-    return Conductor(graph, hosts, t0, on_wave)
+    runners: dict[str, AbstractNodeRunner] = {i.name: LocalRunner(NodeRunner(i, bus.transport(i.name), on_step)) for i in graph.instances}
+    return Conductor(graph, runners, t0, on_wave)

@@ -94,7 +94,7 @@ A node that does not step keeps its state.
 Nothing is added to the time: the writer stamps the write, and in sim the reader receives it at that stamp.
 (Real delays, such as a MAVLink link's latency, are modelled by a node that has them: the link model.)
 
-**Waves.** Zero delay needs an order inside an instant. The runner processes instant $t_k$ in *waves* $w = 1, 2, \ldots$:
+**Waves.** Zero delay needs an order inside an instant. The conductor processes instant $t_k$ in *waves* $w = 1, 2, \ldots$:
 
 1. Wave 1: every node with a timer at $t_k$ (`Start`, `Every`, `Deadline`, `WakeAt`).
 2. Every node of a wave reads, then every node of the wave writes (Jacobi, as in §4).
@@ -117,7 +117,7 @@ The writes fix the next wave; the timers fix the next instant. $\blacksquare$
 **Order.** The nodes of one wave can step in any order, or in parallel, because none reads a write of the same wave.
 
 **Zero-delay loops.** If $a$ and $b$ trigger on each other's output and both write on every step, waves never end at $t_k$.
-The runner stops after a fixed number of waves (64) and names the nodes.
+The conductor stops after a fixed number of waves (64) and names the nodes.
 This is a design error in the graph, like an algebraic loop in Simulink.
 Break it with a timer, or by writing only on change (State outputs do this).
 

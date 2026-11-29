@@ -80,7 +80,7 @@ def from_ms(ms: int, near_ns: Time) -> Time:
     """The stamp (ns) whose time_boot_ms is `ms` and that is closest to `near_ns`.
 
     Undoes the uint32 wrap, assuming the stamp is within ~24 days of `near_ns`.
-    Assumes both sides share a clock (one host, or sim time): E-13.
+    Assumes both sides share a clock (one host computer, or sim time): E-13.
     """
     near_ms = near_ns // NS_PER_MS
     base = near_ms - near_ms % MS_WRAP + ms

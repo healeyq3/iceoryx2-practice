@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import final
 
 from larry.clock import AbstractClock, Duration, Shutdown
-from larry.host import NodeHost
+from larry.runner import NodeRunner
 from larry.transport import AbstractWaiter
 from larry.triggers import Schedule
 
@@ -34,7 +34,7 @@ class RealTimeStats:
 
 
 def run_realtime(
-    host: NodeHost,
+    runner: NodeRunner,
     waiter: AbstractWaiter,
     clock: AbstractClock,
     shutdown: Shutdown,
@@ -44,8 +44,8 @@ def run_realtime(
 ) -> RealTimeStats:
     """Run until shutdown (or until `stop(stats)` is true). `ports_of`: watched service -> input ports."""
     stats = RealTimeStats()
-    host.start()
-    schedule = Schedule.of(host.instance.node.triggers(), clock.now())
+    runner.start()
+    schedule = Schedule.of(runner.instance.node.triggers(), clock.now())
     while not shutdown.requested and not (stop is not None and stop(stats)):
         nxt = schedule.next_time()
         notified = waiter.wait(None if nxt is None else nxt - clock.now())
@@ -57,8 +57,8 @@ def run_realtime(
         if act is None:
             continue
         stats.max_lag = max(stats.max_lag, clock.now() - act.t)
-        host.step(act)
-        schedule.wake_at(host.commit().wake_at)
+        runner.step(act)
+        schedule.wake_at(runner.commit().wake_at)
         stats.steps += 1
         stats.missed_ticks = schedule.missed_ticks
     return stats

@@ -1,6 +1,6 @@
 """The transport interface: one node's connection to the messaging system.
 
-Only the host (larry.host) and the real-time loop (larry.realtime) see this.
+Only the runner (larry.runner) and the real-time loop (larry.realtime) see this.
 Nodes never do. Implementations: larry.transports.memory (tests, in-process
 sim) and larry.transports.iox (iceoryx2).
 

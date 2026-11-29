@@ -12,7 +12,7 @@ write count, for requests the client name and sequence number). Readers copy
 the message out of shared memory at once.
 
 `IoxServices` creates every service of a graph, sized from the graph, before
-any node starts (the iceoryx2 book's "central daemon" pattern). Hosts only
+any node starts (the iceoryx2 book's "central daemon" pattern). Node processes only
 open services. The process that holds IoxServices (the launcher) keeps them
 alive.
 
@@ -96,7 +96,7 @@ def _node(name: str, service_type: iox2.ServiceType) -> iox2.Node:
 
 @final
 class IoxServices:
-    """Creates and holds every service of `graph`. Create it before any host opens a service."""
+    """Creates and holds every service of `graph`. Create it before any runner opens a service."""
 
     __slots__ = ("node", "_held")
 
@@ -434,7 +434,7 @@ class IoxTransport(AbstractTransport):
         for service, how in watched:
             match how:
                 case "event":
-                    inbox = self._inboxes[service]  # the Event reader exists: the host made it first
+                    inbox = self._inboxes[service]  # the Event reader exists: the runner made it first
                     listeners[service], drains[service] = inbox.listener, inbox.pull
                 case "data" | "reply":
                     parts = (service,) if how == "data" else (service, "reply", self._name)

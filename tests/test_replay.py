@@ -6,7 +6,7 @@ from pathlib import Path
 
 from larry.clock import NS_PER_S
 from larry.config import load
-from larry.host import each_step
+from larry.runner import each_step
 from larry.launch import local_recorder
 from larry.recording import Recording
 from larry.replay import replay

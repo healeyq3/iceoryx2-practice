@@ -12,7 +12,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from larry.config import load
-from larry.host import StepRecord
+from larry.runner import StepRecord
 from larry.sim import local
 
 TESTS = Path(__file__).resolve().parent

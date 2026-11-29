@@ -1,19 +1,19 @@
-"""The host: one node, bound to one transport. One host per process.
+"""The runner: one node, bound to one transport. One runner per process.
 
-    host = NodeHost(instance, transport)
-    host.step(activation)      # read inputs, step the node, hold the outputs
-    report = host.commit()     # write the held outputs (stamped act.t), notify
+    runner = NodeRunner(instance, transport)
+    runner.step(activation)      # read inputs, step the node, hold the outputs
+    report = runner.commit()     # write the held outputs (stamped act.t), notify
 
 Two phases, because the sim conductor needs them (larry.sim): every node of
 a wave reads before any node of that wave writes. The real-time loop
 (larry.realtime) calls step and commit back to back.
 
-The host owns the node's state between steps, turns transport data into the
+The runner owns the node's state between steps, turns transport data into the
 Inputs dataclass and the Outputs dataclass into writes, and checks the port
 contracts that types cannot (a server answers each request in the same step;
 client sequence numbers increase; WakeAt is in the future).
 
-`Commit` is what a runner needs to know after a commit, and nothing more:
+`Commit` is what the conductor or the real-time loop needs to know after a commit, and nothing more:
 which ports were written (for OnWrite and Deadline triggers downstream),
 which clients got a reply, and the node's WakeAt request. Never the data.
 """
@@ -86,7 +86,7 @@ def each_step(hooks: list[OnStep]) -> OnStep:
 
 
 @final
-class NodeHost:
+class NodeRunner:
     __slots__ = ("instance", "_read", "_write", "_wake_field", "_state", "_held", "_on_step", "_open", "_replied", "_last_seq")
 
     def __init__(self, instance: Instance, transport: AbstractTransport, on_step: OnStep | None = None) -> None:

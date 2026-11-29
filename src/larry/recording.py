@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import IO, Any, cast, final
 
 from larry.graph import Instance
-from larry.host import StepRecord
+from larry.runner import StepRecord
 from larry.message import Message
 from larry.ports import (
     EventIn,
@@ -119,7 +119,7 @@ def encode_outputs(instance: Instance, outputs: object) -> dict[str, Json]:
 
 @final
 class Recorder:
-    """An OnStep hook (larry.host) that appends each step to `path`."""
+    """An OnStep hook (larry.runner) that appends each step to `path`."""
 
     __slots__ = ("_instance", "_file")
 

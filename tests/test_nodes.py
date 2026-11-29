@@ -1,4 +1,4 @@
-"""Each node's step function on its own: hand-made inputs and activations, no runner."""
+"""Each node's step function on its own: hand-made inputs and activations, no NodeRunner, no conductor."""
 
 import math
 

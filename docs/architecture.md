@@ -8,7 +8,7 @@ The math is in `lockstep.md` §5–7. The requirements are in `about-larry.md`.
 1. A **node** is a pure step function: `(state', outputs) = step(state, inputs, activation)`. It never touches a clock, a transport, or a service name.
 2. **Ports** are what a node exchanges (data flow). There are four kinds: Stream, State, Event, Request.
 3. **Triggers** are what makes a node step (control flow): `Every`, `OnWrite`, `Deadline`, and the `WakeAt` output. The node that steps declares them.
-4. **Time is t only.** A write stamped t triggers its readers at the same t. Inside an instant, the runner orders the steps in *waves*; nodes never see the waves.
+4. **Time is t only.** A write stamped t triggers its readers at the same t. Inside an instant, the conductor orders the steps in *waves*; nodes never see the waves.
 5. **One node per process.** The launcher creates every iceoryx2 service first, then starts one process per node. In real time each node runs its own loop. In sim the launcher is the *conductor*: it owns time, and data still goes over iceoryx2.
 
 ## 2 Ports (`larry.ports`)
@@ -42,10 +42,10 @@ def triggers(self) -> Triggers:                       # kinds in code ...
 
 The **receiver** declares every trigger. A writer only writes; it never knows who reacts.
 
-`Schedule` is the runner-side state of one node's triggers. It never reads a clock: the runner passes the time in.
+`Schedule` is the trigger state of one node. It never reads a clock: the conductor or the real-time loop passes the time in.
 The real-time loop and the sim conductor use the same `Schedule`, so "due" means the same in both.
 
-## 4 Runners
+## 4 Who owns time: the conductor and the real-time loop
 
 ```
                      ┌───────────── larry.launch ─────────────┐
@@ -53,12 +53,12 @@ config ─► artifact ─►│ IoxServices: create every service      │
                      │ start one larry.proc per node          │
                      └──────┬───────────────────────┬─────────┘
                     real    │                       │   sim
-          larry.realtime    ▼                       ▼   larry.sim.Conductor + larry.remote.RemoteHost
+          larry.realtime    ▼                       ▼   larry.sim.Conductor + larry.remote.RemoteRunner
    (per process)  waiter.wait(next time) ─►    step phase ─► barrier ─► commit phase ─► barrier
                   schedule.take(now)           (pipes: times, causes, port names only)
-                  host.step(act); host.commit()
+                  runner.step(act); runner.commit()
                               │                       │
-                              └──── larry.host.NodeHost (one node, one transport) ─── iceoryx2 ────┘
+                              └──── larry.runner.NodeRunner (one node, one transport) ─── iceoryx2 ────┘
 ```
 
 | Mode | Command | Time | Deterministic |
@@ -86,7 +86,7 @@ Add `--record DIR` to any run, then replay `DIR`.
 | 2 | `src/larry/ports.py` | 280 | the four kinds and their value types |
 | 3 | `src/larry/triggers.py` | 260 | triggers, causes, `Schedule.take` |
 | 4 | `src/larry/node.py` | 95 | the node contract |
-| 5 | `src/larry/host.py` | 250 | step / commit; the contracts types cannot express |
+| 5 | `src/larry/runner.py` | 250 | step / commit; the contracts types cannot express |
 | 6 | `src/larry/sim.py` | 200 | the conductor: instants and waves |
 | 7 | `src/larry/realtime.py` | 65 | the same Schedule on a clock |
 | 8 | `src/larry/graph.py` | 260 | wiring checks; `fanout` (who a write reaches) |
@@ -125,8 +125,8 @@ Sim (`configs/sim.toml`, package `fakes`): `sim_world` (dynamics, a wall, sensor
 | One node per process | Matches deployment; no in-process scheduler to keep consistent with the real one. The in-process sim is a test harness only, and a test keeps it equal to the multi-process sim. | `tests/test_scenarios.py::test_across_processes_equals_in_process` |
 | Our own timers, not iceoryx2's | `attach_interval`/`attach_deadline` read iceoryx2's clock; no clock can be injected. The WaitSet only waits for fds with a timeout. | `transports/iox.py` (`IoxWaiter`) |
 | Services created by the launcher, sized from the graph | Blackboards need their creator first; defaults are small (2-sample buffers). | `IoxServices` |
-| Step, then commit (two barriers per wave) | A State keeps only its latest value: without the step barrier, a reader could see a write of its own wave. | `host.py`, `sim.py` |
-| The conductor sees no data | "The external runner owns time only." Commits report port names, replied clients, and WakeAt. | `host.Commit`, `remote.py` |
+| Step, then commit (two barriers per wave) | A State keeps only its latest value: without the step barrier, a reader could see a write of its own wave. | `runner.py`, `sim.py` |
+| The conductor sees no data | "The external runner owns time only." Commits report port names, replied clients, and WakeAt. | `runner.Commit`, `remote.py` |
 | Each node records its own steps | One node per process: no recorder process; replay is the step function on the record. | `recording.py`, `tests/test_replay.py` |
 | Strict typing, 0 errors and 0 warnings | Asked for; generated messages declare their field types. | `tests/test_types.py` |
 

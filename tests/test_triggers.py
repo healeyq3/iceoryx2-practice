@@ -1,4 +1,4 @@
-"""Schedule: the runner-side trigger state (larry.triggers). No clock, no transport."""
+"""Schedule: a node's trigger state (larry.triggers). No clock, no transport."""
 
 import pytest
 

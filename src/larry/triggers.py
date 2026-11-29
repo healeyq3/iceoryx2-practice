@@ -23,9 +23,9 @@ instant. In real time (larry.realtime) the receive time is the clock reading
 when the notification arrives. Either way the reader's t is when it learned
 of the write; nothing is added to it.
 
-`Schedule` is the runner-side state of one node's triggers. It never reads a
-clock: the runner passes the time in. The real-time runner and the sim
-conductor use the same Schedule, so both mean the same thing by "due".
+`Schedule` is the trigger state of one node, kept by whatever owns time: the
+sim conductor or the real-time loop. It never reads a clock: the time is
+passed in. Both use the same Schedule, so both mean the same thing by "due".
 """
 
 from collections.abc import Iterable
@@ -148,7 +148,7 @@ class Activation:
         return WOKE in self.causes
 
 
-# --- runner side ----------------------------------------------------------------------------
+# --- the time owner's side (conductor or real-time loop) ----------------------------------------------------------------------------
 
 
 @final
@@ -169,7 +169,7 @@ class _Deadline:
 @final
 @dataclass(slots=True)
 class Schedule:
-    """One node's trigger state, driven by its runner. Mutable; never reads a clock.
+    """One node's trigger state, kept by the conductor or the real-time loop. Mutable; never reads a clock.
 
     - `next_time()`: when the node is next due (None: only a write can make it due).
     - `written(port, t)`: input `port` was written (received) at t.

@@ -29,11 +29,11 @@ from pathlib import Path
 
 from larry.clock import NS_PER_S
 from larry.config import ConfigError, Resolved, load
-from larry.host import OnStep, StepRecord, each_step
+from larry.runner import OnStep, StepRecord, each_step
 from larry.proc import printer
 from larry.recording import Recorder
-from larry.remote import RemoteHost
-from larry.sim import AbstractHost, Conductor, local
+from larry.remote import RemoteRunner
+from larry.sim import AbstractNodeRunner, Conductor, local
 from larry.transports.iox import IoxServices
 
 BUILD = Path("build")
@@ -60,16 +60,16 @@ def node_argv(name: str, artifact: Path, prefix: str, imports: list[str], trace_
 
 def run_sim(cfg: Resolved, argv: dict[str, list[str]], prefix: str, until_ns: int) -> None:
     services = IoxServices(cfg.graph, prefix)
-    hosts: dict[str, AbstractHost] = {}
+    runners: dict[str, AbstractNodeRunner] = {}
     try:
         for inst in cfg.graph.instances:
-            hosts[inst.name] = RemoteHost(inst.name, argv[inst.name])
-        sim = Conductor(cfg.graph, hosts)
+            runners[inst.name] = RemoteRunner(inst.name, argv[inst.name])
+        sim = Conductor(cfg.graph, runners)
         sim.run_until(until_ns)
         print(f"sim: done at t={sim.t / NS_PER_S:.3f}s", flush=True)
     finally:
-        for h in hosts.values():
-            h.close()
+        for r in runners.values():
+            r.close()
         del services
 
 

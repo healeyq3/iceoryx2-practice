@@ -14,9 +14,9 @@ from test_sim import brake_graph, request_graph
 from toys import MS, AlarmLog, Phases, Raiser, Watch
 
 from larry.graph import EventService, Graph, Instance, StateService
-from larry.host import NodeHost, StepRecord
+from larry.runner import NodeRunner, StepRecord
 from larry.messages import Alarm, Mission
-from larry.sim import AbstractHost, Conductor, LocalHost, local
+from larry.sim import AbstractNodeRunner, Conductor, LocalRunner, local
 from larry.transports.iox import IoxServices, IoxTransport
 
 _run = itertools.count()
@@ -25,11 +25,11 @@ _run = itertools.count()
 def iox_sim(graph: Graph, on_step: list[StepRecord]) -> tuple[Conductor, IoxServices]:
     prefix = f"larry-test/{os.getpid()}/{next(_run)}"
     services = IoxServices(graph, prefix, iox2.ServiceType.Local)
-    hosts: dict[str, AbstractHost] = {
-        i.name: LocalHost(NodeHost(i, IoxTransport(i.name, prefix, iox2.ServiceType.Local), on_step.append))
+    runners: dict[str, AbstractNodeRunner] = {
+        i.name: LocalRunner(NodeRunner(i, IoxTransport(i.name, prefix, iox2.ServiceType.Local), on_step.append))
         for i in graph.instances
     }
-    return Conductor(graph, hosts), services
+    return Conductor(graph, runners), services
 
 
 def records(graph: Graph, until: int, iox: bool) -> list[tuple[str, object, str, str]]:
