@@ -159,7 +159,7 @@ class Instance:
 
     @cached_property
     def outputs(self) -> dict[str, OutSpec]:
-        """Output port name -> spec, from the node's Outputs dataclass (WakeAt excluded)."""
+        """Output port name -> spec, from the node's Outputs dataclass."""
         return output_ports(self.node_type.outputs)
 
     def service(self, port: str) -> str:

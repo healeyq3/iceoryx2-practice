@@ -11,11 +11,11 @@ a wave reads before any node of that wave writes. The real-time loop
 The runner owns the node's state between steps, turns transport data into the
 Inputs dataclass and the Outputs dataclass into writes, and checks the port
 contracts that types cannot (a server answers each request in the same step;
-client sequence numbers increase; WakeAt is in the future).
+client sequence numbers increase; a wake-up request is in the future).
 
 `Commit` is what the conductor or the real-time loop needs to know after a commit, and nothing more:
 which ports were written (for OnWrite and Deadline triggers downstream),
-which clients got a reply, and the node's WakeAt request. Never the data.
+which clients got a reply, and the node's wake-up request. Never the data.
 """
 
 from collections.abc import Callable
@@ -25,6 +25,7 @@ from typing import Any, final
 
 from larry.system.graph import Instance
 from larry.core.message import Message
+from larry.core.node import wake_at_ns_of
 from larry.core.ports import (
     EventIn,
     EventOut,
@@ -40,7 +41,6 @@ from larry.core.ports import (
     StateOut,
     StreamIn,
     StreamOut,
-    wake_at_field,
 )
 from larry.runtime.transport import AbstractClient, AbstractServer, AbstractTransport
 from larry.core.triggers import Activation
@@ -63,7 +63,7 @@ class Commit:
     replied_to: frozenset[str]
     """Clients (instance names) that got a reply. A ReplyIn reader triggers only if it is one of them."""
     wake_at_ns: int | None
-    """The node's WakeAt output for this step (None: no wakeup requested)."""
+    """The node's `wake_at_ns()` after this step (larry.core.node.AbstractWakingNode; None: no request)."""
 
 
 @final
@@ -79,6 +79,8 @@ class StepRecord:
     """The node's Inputs dataclass, as given to `step`."""
     outputs: Any
     """The node's Outputs dataclass, as returned by `step` (before it is written)."""
+    wake_at_ns: int | None
+    """The node's wake-up request after the step (`wake_at_ns_of`); None for a node that never wakes."""
 
 
 type OnStep = Callable[[StepRecord], None]
@@ -116,10 +118,10 @@ class NodeRunner:
 
     The runner also checks the port contracts that types cannot (raises ContractError):
     a server replies to each request in the step that took it, exactly once;
-    a client's request seq numbers increase; WakeAt is after the step time.
+    a client's request seq numbers increase; a wake-up request is after the step time.
     """
 
-    __slots__ = ("instance", "_node", "_read", "_write", "_wake_field", "_held", "_on_step", "_open", "_replied", "_last_seq")
+    __slots__ = ("instance", "_node", "_read", "_write", "_held", "_on_step", "_open", "_replied", "_last_seq")
 
     def __init__(self, instance: Instance, transport: AbstractTransport, on_step: OnStep | None = None) -> None:
         self.instance = instance
@@ -130,8 +132,7 @@ class NodeRunner:
         # output port -> a function that writes that Outputs field, stamped t_ns, and
         # returns whether anything was written (None and empty tuples write nothing).
         self._write: dict[str, Callable[[int, Any], bool]] = {}
-        self._wake_field = wake_at_field(instance.node_type.outputs)  # the WakeAt field name, if any
-        self._held: tuple[Activation, Any] | None = None  # (act, outputs) between step and commit
+        self._held: tuple[Activation, Any, int | None] | None = None  # (act, outputs, wake_at_ns) between step and commit
         self._on_step = on_step
         self._open: dict[str, frozenset[Any]] = {}  # server port -> request ids taken this step
         self._replied: set[str] = set()  # clients answered in this commit
@@ -188,18 +189,19 @@ class NodeRunner:
             raise RuntimeError(f"{self.name}: step before the previous step was committed")
         inputs = self.instance.node_type.inputs(**{port: read() for port, read in self._read.items()})
         outputs = self._node.step(inputs, act)
-        self._held = (act, outputs)
+        wake_at_ns = wake_at_ns_of(self._node)  # read once per step, right after it
+        self._held = (act, outputs, wake_at_ns)
         if self._on_step is not None:
-            self._on_step(StepRecord(self.name, act, inputs, outputs))
+            self._on_step(StepRecord(self.name, act, inputs, outputs, wake_at_ns))
 
     def commit(self) -> Commit:
         """Write the outputs held by the last `step`, stamped with its time, and report what was written.
 
-        Raises ContractError if a request taken in that step got no reply, or WakeAt is not after act.t_ns.
+        Raises ContractError if a request taken in that step got no reply, or the wake-up request is not after act.t_ns.
         """
         if self._held is None:
             raise RuntimeError(f"{self.name}: commit without a step")
-        act, outputs = self._held
+        act, outputs, wake_at_ns = self._held
         self._held = None
         written: set[str] = set()
         self._replied = set()
@@ -209,9 +211,8 @@ class NodeRunner:
         for port, open_ids in self._open.items():
             if open_ids:
                 raise ContractError(f"{self.name}.{port}: requests {sorted(open_ids)} got no reply in the step that received them")
-        wake_at_ns: int | None = getattr(outputs, self._wake_field) if self._wake_field else None
         if wake_at_ns is not None and wake_at_ns <= act.t_ns:
-            raise ContractError(f"{self.name}: WakeAt {wake_at_ns} is not after the step time {act.t_ns}")
+            raise ContractError(f"{self.name}: wake_at_ns() = {wake_at_ns} is not after the step time {act.t_ns}")
         return Commit(frozenset(written), frozenset(self._replied), wake_at_ns)
 
     # --- adapters between node values and endpoints ---

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Annotated, Any, final, override
 
 from larry.messages import Alarm, BrakeCommand, CommandResult, CommandVerdict, Distance, Header, Mission, OperatorCommand
-from larry.core.node import AbstractNode, NoParams
+from larry.core.node import AbstractNode, AbstractWakingNode, NoParams
 from larry.core.ports import (
     EventIn,
     EventOut,
@@ -23,7 +23,6 @@ from larry.core.ports import (
     StateOut,
     StreamIn,
     StreamOut,
-    WakeAt,
 )
 from larry.core.registry import register
 from larry.system.graph import Instance
@@ -393,12 +392,6 @@ class Server(AbstractNode[ServerParams, ServerIn, ServerOut]):
 
 @final
 @dataclass(frozen=True, slots=True)
-class WakeOut:
-    wake_ns: Annotated[int | None, WakeAt()] = None
-
-
-@final
-@dataclass(frozen=True, slots=True)
 class WakerParams:
     base_ns: int = 10 * MS
 
@@ -406,17 +399,23 @@ class WakerParams:
 @register("test.waker")
 @final
 @dataclass(slots=True)
-class Waker(AbstractNode[WakerParams, NoInputs, WakeOut]):
+class Waker(AbstractWakingNode[WakerParams, NoInputs, Nothing]):
     """Asks to be woken after 1, 2, 3, ... times `base_ns` (no periodic trigger)."""
     name: str = "waker"
     params: WakerParams = field(default_factory=WakerParams)
     steps: int = field(default=0, init=False)
+    next_wake_ns: int | None = field(default=None, init=False)
 
     @override
     def triggers(self) -> Triggers:
         return ()
 
     @override
-    def step(self, _inputs: NoInputs, act: Activation, /) -> WakeOut:
+    def step(self, _inputs: NoInputs, act: Activation, /) -> Nothing:
         self.steps += 1
-        return WakeOut(act.t_ns + self.steps * self.params.base_ns)
+        self.next_wake_ns = act.t_ns + self.steps * self.params.base_ns
+        return Nothing()
+
+    @override
+    def wake_at_ns(self) -> int | None:
+        return self.next_wake_ns

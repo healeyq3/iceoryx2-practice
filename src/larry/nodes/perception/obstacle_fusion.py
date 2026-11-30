@@ -98,7 +98,7 @@ class ObstacleFusion(AbstractNode[Params, Inputs, Outputs]):
             self.ultrasonic = inputs.ultrasonic[-1]
         if inputs.lidar:
             self.lidar = inputs.lidar[-1]
-        # No picture at t0_ns, even if a sample arrives_ns at t0_ns: the next sample or deadline writes the first one.
+        # No picture at t0_ns, even if a sample arrives at t0_ns: the next sample or deadline writes the first one.
         if act.started:
             return Outputs()
         return Outputs(fuse([(ULTRASONIC, self.ultrasonic), (LIDAR, self.lidar)], act.t_ns, ns_from_s(self.params.max_age_s)))

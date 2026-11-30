@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, TypeVar, final, get_args
 
 from larry.core.abstract import Module
-from larry.core.ports import input_ports, output_ports, wake_at_field
+from larry.core.ports import input_ports, output_ports
 from larry.core.triggers import Activation, Deadline, OnWrite, Triggers
 
 
@@ -107,7 +107,6 @@ class AbstractNode[P, I, O](Module, abc.ABC):
                 # Malformed port declarations fail here, when the module is imported.
                 _ = input_ports(cls.inputs)
                 _ = output_ports(cls.outputs)
-                _ = wake_at_field(cls.outputs)
 
     def __check_init__(self) -> None:
         """Check the instance: concrete type arguments, init fields `name` and `params` only, a non-empty name, and triggers on declared inputs."""
@@ -148,3 +147,37 @@ class AbstractNode[P, I, O](Module, abc.ABC):
         `inputs` holds what arrived since this node's previous step; `act.t_ns` is
         the only time. The outputs are written after the step, stamped `act.t_ns`.
         """
+
+
+class AbstractWakingNode[P, I, O](AbstractNode[P, I, O]):
+    """A node that can ask to step again at a time it chooses (cause `Woke`, larry.core.triggers).
+
+    Waking is control flow, so it is not a port: the node keeps the time it
+    wants in its state, and `wake_at_ns` returns it. The node still reads no
+    clock: the time is computed in `step` from `act.t_ns`, message stamps and
+    params (e.g. `act.t_ns + delay_ns`), like any other state.
+    """
+
+    __slots__ = ()
+
+    @abc.abstractmethod
+    def wake_at_ns(self) -> int | None:
+        """The time this node asks to step at next (ns); None: no request.
+
+        The runner reads it once after every step, and the owner of time (the
+        sim conductor or the real-time loop) passes it to `Schedule.wake_at`.
+        Each step's answer replaces the previous one, so None also cancels.
+        It must be after that step's `act.t_ns` (the runner raises ContractError).
+
+        Return a value that `step` stored; do not compute from anything else,
+        and do not change state here. A node whose answer depends on the step
+        time keeps a `wake_at_ns_` field and sets it at the end of `step`.
+        """
+
+
+def wake_at_ns_of(node: AbstractNode[Any, Any, Any]) -> int | None:
+    """What `node` asks for after its latest step: `wake_at_ns()` if it is a waking node, else None.
+
+    The runner (larry.runtime.runner) and replay (larry.record.replay) call it after each step.
+    """
+    return node.wake_at_ns() if isinstance(node, AbstractWakingNode) else None

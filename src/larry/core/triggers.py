@@ -13,7 +13,7 @@ its listeners).
 | Every(period_ns, name, offset_ns)   | t0_ns + offset_ns + k * period_ns                                    | Tick(name) |
 | OnWrite(port)                 | the write time of each write to input `port`                | Wrote(port)|
 | Deadline(port, timeout_ns)       | last write time (or t0_ns) + timeout_ns, if no write came by then | Missed(port)|
-| WakeAt output (larry.core.ports)   | the time the node asked for in its latest step              | Woke       |
+| wake_at_ns() (larry.core.node)    | the time the node asked for after its latest step           | Woke       |
 
 Three layers, each with its own job:
 - A *trigger* (`Every`, `OnWrite`, `Deadline`) is a declaration: what the node
@@ -132,7 +132,7 @@ class Missed:
 @final
 @dataclass(frozen=True, slots=True)
 class Woke:
-    """Cause: the time the node asked for in its WakeAt output came."""
+    """Cause: the time the node asked for with `wake_at_ns()` came."""
 
 
 type Cause = Start | Tick | Wrote | Missed | Woke
@@ -182,7 +182,7 @@ class Activation:
 
     @property
     def woke(self) -> bool:
-        """True if the time asked for in the WakeAt output came."""
+        """True if the time the node asked for with `wake_at_ns()` came."""
         return WOKE in self.causes
 
 
@@ -221,7 +221,7 @@ class Schedule:
     - `next_ns()`: when the node is next due (None: only a write can make it due).
     - `written(port, t_ns)`: input `port` was written (received) at t_ns.
     - `take(now_ns)`: the activation of every cause due at or before `now_ns`, or None.
-    - `wake_at(t_ns)`: the node's WakeAt output after a step (replaces the previous one).
+    - `wake_at(t_ns)`: the node's `wake_at_ns()` after a step (replaces the previous one).
 
     `take` gives the activation the time t_ns of its latest cause: the scheduled
     time for periods, deadlines and wakeups, the receive time for writes.
@@ -238,7 +238,7 @@ class Schedule:
     _written_ns: dict[str, int] = field(default_factory=dict[str, int])
     """OnWrite ports written but not yet taken -> the earliest write time (ns)."""
     _wake_ns: int | None = None
-    """The pending WakeAt time, if any."""
+    """The pending wake-up time, if any."""
     _started: bool = False
     """True once `Start` was taken."""
     missed_ticks: int = 0
@@ -300,7 +300,7 @@ class Schedule:
             d.due_ns = t_ns + d.timeout_ns
 
     def wake_at(self, t_ns: int | None) -> None:
-        """Set the pending WakeAt time to `t_ns` (None: none), replacing the previous one.
+        """Set the pending wake-up time to `t_ns` (None: none), replacing the previous one.
 
         The conductor and the real-time loop call it after every commit, with
         `Commit.wake_at_ns`.
@@ -314,7 +314,7 @@ class Schedule:
         real-time loop calls it with the clock reading after each wake-up.
         Effects: `Start` is taken once; each due `Every` moves to its next tick;
         each due `Deadline` disarms until the next write; due writes and the
-        WakeAt are cleared. The activation's t_ns is the latest due time taken.
+        wake-up are cleared. The activation's t_ns is the latest due time taken.
         """
         causes: list[Cause] = []
         times_ns: list[int] = []

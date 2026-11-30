@@ -12,7 +12,7 @@ What carries the frames is not the bridge's business:
 | vehicle, or real time on one machine | a UDP link adapter per `[links.X]`: it sends each frame of its `tx` stream as one datagram to `peer`, and writes each frame it receives from `peer` to its `rx` stream (`external`). A datagram of several frames is split (`codec.split_frames`). Real time only. | `runtime/udp.py`, `configs/udp.toml` (both links over localhost) |
 | sim and real time with fakes | `fake.link` nodes: latency, jitter and seeded loss, then the peer's fake | `fakes/nodes/link.py`, `configs/sim.toml` |
 
-A link's delay is a property of the link, so it lives in the node that models the link, in logical time (`WakeAt` for each delivery). This is the one place where a write reaches its reader later than its stamp (`lockstep.md` §5).
+A link's delay is a property of the link, so it lives in the node that models the link, in logical time (a wake-up, `wake_at_ns()`, at each delivery). This is the one place where a write reaches its reader later than its stamp (`lockstep.md` §5).
 The first pass (tag `first-pass`) needed end-of-tick markers (`LARRY_TICK`) to run links in lockstep; with the conductor (`lockstep.md` §7) a link is just two more nodes, and the marker is gone.
 
 ## 2 The wire format: `idl/larry_mavlink.xml`
@@ -47,12 +47,12 @@ Not used yet: `DISTANCE_SENSOR` and `OBSTACLE_DISTANCE`. The ultrasonic sensor a
 | MU → peer | guidance at 10 Hz (latest setpoint); brake and maneuver changes as commands; HEARTBEAT 1 Hz | telemetry every `telemetry_s` (LOCAL_POSITION_NED + LARRY_STATUS); acks with the state machine's verdict; HEARTBEAT 1 Hz |
 | peer → MU | LOCAL_POSITION_NED and LARRY_CU_STATUS at 50 Hz (R-F-02); acks; HEARTBEAT 1 Hz | commands (R-F-06); HEARTBEAT 1 Hz |
 | Model in sim | 2 ms, no loss | 150 ms + up to 100 ms jitter, 20 % loss each way, seeded |
-| Command retry | 0.3 s until acked (`WakeAt`) | 1 s until acked |
+| Command retry | 0.3 s until acked (`wake_at_ns()`) | 1 s until acked |
 
 How each bridge is triggered: `architecture.md` §6.
 
 **Commands** (`larry.mavlink.reliable`, R-I-02):
-- The sender's `Outbox` sends a new command at once and retries every `retry_s` until acknowledged. There is no retry limit; the requirement is "until acknowledged". The bridge asks to be woken (`WakeAt`) at the next retry.
+- The sender's `Outbox` sends a new command at once and retries every `retry_s` until acknowledged. There is no retry limit; the requirement is "until acknowledged". The bridge asks to be woken at the next retry (`wake_at_ns()`, larry.core.node.AbstractWakingNode).
 - The receiver acknowledges every copy, because the ack can be lost too. Its `Inbox` delivers each ID once.
 - Delivery is **not in order**: under loss or jitter, command 3 can arrive before command 2. The ID identifies a command.
 - **Operator commands:** a new command ID becomes one request to the state machine (a Request client: `commands`). The verdict comes back as the reply in the same instant, and the bridge acks with it (`Replies`). It re-acks copies with the stored verdict, and stays silent while a verdict is pending. TEMPORARILY_REJECTED is not stored, so the operator's retry is judged again.

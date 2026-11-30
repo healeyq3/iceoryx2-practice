@@ -90,7 +90,7 @@ A node that does not step keeps its state.
 | `Every(period_ns = h, offset_ns)` | $t_0 + \mathrm{offset} + j h$, for $j = 0, 1, \ldots$ |
 | `OnWrite(p)` | the time $t$ of each write to input $p$ |
 | `Deadline(p, timeout_ns = d)` | $t + d$, with $t$ the last write to $p$ (or $t_0$), if no new write comes first |
-| `WakeAt` | the time $w > t_k$ that node $i$ asked for in its last step |
+| `wake_at_ns()` | the time $w > t_k$ that node $i$ asked for after its last step |
 
 **Zero delay.** A write stamped $t$ triggers its readers at the same $t$.
 Nothing is added to the time: the writer stamps the write, and in sim the reader receives it at that stamp.
@@ -98,7 +98,7 @@ Nothing is added to the time: the writer stamps the write, and in sim the reader
 
 **Waves.** Zero delay needs an order inside an instant. The conductor processes instant $t_k$ in *waves* $w = 1, 2, \ldots$:
 
-1. Wave 1: every node with a timer at $t_k$ (`Start`, `Every`, `Deadline`, `WakeAt`).
+1. Wave 1: every node with a timer at $t_k$ (`Start`, `Every`, `Deadline`, a wake-up).
 2. Every node of a wave reads, then every node of the wave writes (Jacobi, as in §4).
 3. Wave $w+1$: every node triggered by a write of wave $w$.
 4. The instant ends when a wave triggers nothing.
@@ -146,7 +146,7 @@ The conductor (`larry.runtime.sim`) owns time, and nothing else. Per wave:
 
 1. **Step.** Each node of the wave reads its inputs and steps; it holds its outputs. Barrier.
 2. **Commit.** Each node writes its outputs to the real services and notifies. Barrier.
-   Each node reports which ports it wrote, which clients it answered, and its `WakeAt` (never the data).
+   Each node reports which ports it wrote, which clients it answered, and its wake-up request (never the data).
 3. The conductor marks the readers of the written ports: they form the next wave.
 
 The barrier in step 1 is needed because a State keeps only its latest value.

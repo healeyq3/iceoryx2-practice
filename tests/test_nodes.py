@@ -146,10 +146,12 @@ def test_link_delays_drops_and_is_reproducible() -> None:
     def deliver() -> tuple[int, list[int]]:
         link = Link(params=LinkParams(latency_s=0.1, jitter_s=0.05, loss=0.5, seed=3))  # a fresh link per run
         out = link.step(LinkIn(frames), act(0, START, Wrote("tx")))
-        assert out.rx == () and out.wake_ns is not None and out.wake_ns >= round(0.1 * S)
+        wake_ns = link.wake_at_ns()
+        assert out.rx == () and wake_ns is not None and wake_ns >= round(0.1 * S)
         got: list[int] = []
-        while out.wake_ns is not None:
-            out = link.step(LinkIn(()), act(out.wake_ns / S))
+        while wake_ns is not None:
+            out = link.step(LinkIn(()), act(wake_ns / S))
+            wake_ns = link.wake_at_ns()
             got += [f.data[0] for f in out.rx]
         return len(got), got
 

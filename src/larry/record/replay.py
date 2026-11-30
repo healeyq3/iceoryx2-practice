@@ -25,8 +25,9 @@ from pathlib import Path
 from typing import Any, final
 
 from larry.core.clock import NS_PER_S
+from larry.core.node import wake_at_ns_of
 from larry.system.config import ConfigError, merge, resolve
-from larry.record.recording import Json, Recording, decode_inputs, decode_value, encode_outputs
+from larry.record.recording import Recording, decode_inputs, decode_value, encode_outputs
 
 
 @final
@@ -39,7 +40,7 @@ class Difference:
     t_ns: int
     """Nanoseconds since the recording's first step."""
     port: str
-    """The output field that differs (a port, or the WakeAt field)."""
+    """What differs: an output port, or `wake_at_ns()` (the node's wake-up request)."""
     recorded: str
     """The recorded value, decoded (repr)."""
     replayed: str
@@ -73,18 +74,15 @@ def replay(rec: Recording, params: dict[str, Any] | None = None) -> ReplayResult
     instance = resolved.graph.instance(rec.node)
     node = instance.make()
     t0_ns = rec.steps[0][0].t_ns if rec.steps else 0
-    for k, (act, inputs, recorded) in enumerate(rec.steps):
+    for k, (act, inputs, recorded, recorded_wake_ns) in enumerate(rec.steps):
         outputs = node.step(decode_inputs(instance, inputs), act)
         replayed = encode_outputs(instance, outputs)
-        for port in recorded:
+        for port, spec in instance.outputs.items():
             if replayed[port] != recorded[port]:
-                spec = instance.outputs.get(port)  # None: the WakeAt field (a plain time)
-
-                def show(j: Json) -> str:
-                    """The value decoded by its spec, as a repr (the WakeAt field: as is)."""
-                    return repr(j if spec is None else decode_value(spec, j))
-
-                return ReplayResult(rec.node, k + 1, Difference(k, act.t_ns - t0_ns, port, show(recorded[port]), show(replayed[port])))
+                shown = (repr(decode_value(spec, recorded[port])), repr(decode_value(spec, replayed[port])))
+                return ReplayResult(rec.node, k + 1, Difference(k, act.t_ns - t0_ns, port, *shown))
+        if (wake_ns := wake_at_ns_of(node)) != recorded_wake_ns:
+            return ReplayResult(rec.node, k + 1, Difference(k, act.t_ns - t0_ns, "wake_at_ns()", repr(recorded_wake_ns), repr(wake_ns)))
     return ReplayResult(rec.node, len(rec.steps), None)
 
 

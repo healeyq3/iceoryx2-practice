@@ -7,7 +7,7 @@ The math is in `lockstep.md` §5–7. The requirements are in `about-larry.md`.
 
 1. A **node** is a deterministic step: `outputs = node.step(inputs, activation)`. It keeps its own state, and it never touches a clock, a transport, or a service name.
 2. **Ports** are what a node exchanges (data flow). There are four kinds: Stream, State, Event, Request.
-3. **Triggers** are what makes a node step (control flow): `Every`, `OnWrite`, `Deadline`, and the `WakeAt` output. The node that steps declares them.
+3. **Triggers** are what makes a node step (control flow): `Every`, `OnWrite`, `Deadline`, and a wake-up the node asks for (`AbstractWakingNode.wake_at_ns()`). The node that steps declares them.
 4. **Time is t only.** A write stamped t triggers its readers at the same t. In code every time is an `int` of nanoseconds named `..._ns` (`act.t_ns`, `period_ns`, `clock.now_ns()`); config params in seconds are `float`, named `..._s`. Inside an instant, the conductor orders the steps in *waves*; nodes never see the waves.
 5. **One node per process.** The launcher creates every iceoryx2 service first, then starts one process per node. In real time each node runs its own loop. In sim the launcher is the *conductor*: it owns time, and data still goes over iceoryx2.
 
@@ -38,7 +38,7 @@ def triggers(self) -> Triggers:                       # kinds in code ...
 | `Every(period_ns, name, offset_ns)` | t0_ns + offset_ns + k·period_ns | `Tick(name)` (`act.ticked(name)`) |
 | `OnWrite(port)` | each write to that input | `Wrote(port)` |
 | `Deadline(port, timeout_ns)` | no write for `timeout_ns` (from t0_ns, then from each write); fires once | `Missed(port)` |
-| `WakeAt` output field | the time the node asked for in its last step | `Woke` |
+| `wake_at_ns()` (an `AbstractWakingNode`) | the time the node asked for after its last step (kept in its state; the runner reads it once per step) | `Woke` |
 
 The **receiver** declares every trigger. A writer only writes; it never knows who reacts.
 
@@ -107,7 +107,7 @@ Mission unit (`configs/larry.toml`). `external`: a driver or a link writes it on
 | `mission` | OnWrite on all six inputs | commands (Request server), vehicle_state, cu_status, cu_link, operator_link (State), alarms (Event) | mission, maneuver (State, on change), verdicts (replies) |
 | `planner` | OnWrite mission | mission, vehicle_state | path (State) |
 | `trajectory` | Every 0.1 s | mission, path, vehicle_state, obstacle | guidance (Stream) |
-| `cu_bridge` | OnWrite guidance, brake, maneuver, downlink; Deadline downlink; Every heartbeat; WakeAt (retries) | those | uplink frames, vehicle_state, cu_status, cu_link |
+| `cu_bridge` | OnWrite guidance, brake, maneuver, downlink; Deadline downlink; Every heartbeat; wake-up (retries) | those | uplink frames, vehicle_state, cu_status, cu_link |
 | `operator_bridge` | OnWrite uplink, verdicts; Deadline uplink; Every heartbeat, telemetry | uplink frames, verdicts (Request client), mission, vehicle_state, obstacle | downlink frames, commands, operator_link |
 
 Sim (`configs/sim.toml`, package `fakes`): `sim_world` (dynamics, a wall, sensor-pipeline outputs), `control_unit` (computer 2, with its MAVLink side), `operator` (computer 3, scripted), and four `fake.link` nodes (latency, jitter, seeded loss) in place of UDP. Overlays `obstacle.toml` and `battery_low.toml` declare `[overlay] requires = ["sim.toml"]`.
@@ -123,7 +123,7 @@ Sim (`configs/sim.toml`, package `fakes`): `sim_world` (dynamics, a wall, sensor
 | Our own timers, not iceoryx2's | `attach_interval`/`attach_deadline` read iceoryx2's clock; no clock can be injected. The WaitSet only waits for fds with a timeout. | `runtime/transports/iox.py` (`IoxWaiter`) |
 | Services created by the launcher, sized from the graph | Blackboards need their creator first; defaults are small (2-sample buffers). | `IoxServices` |
 | Step, then commit (two barriers per wave) | A State keeps only its latest value: without the step barrier, a reader could see a write of its own wave. | `runtime/runner.py`, `runtime/sim.py` |
-| The conductor sees no data | "The external runner owns time only." Commits report port names, replied clients, and WakeAt. | `runtime/runner.py` (`Commit`), `runtime/remote.py` |
+| The conductor sees no data | "The external runner owns time only." Commits report port names, replied clients, and the wake-up request. | `runtime/runner.py` (`Commit`), `runtime/remote.py` |
 | Each node records its own steps | One node per process: no recorder process; replay is a fresh node stepped on the record. | `record/recording.py`, `tests/test_replay.py` |
 | A node keeps its own state; the graph holds only its recipe | Reads as plain code (`self.phase = ...`), with no state threaded through `step`. Determinism needs only that outputs depend on the params and the (inputs, act) since construction. Each runner and each replay makes its own node (`Instance.make()`), so no two runs share state. A node's only init fields are `name` and `params` (a frozen `Params` dataclass: `step` cannot change a param, and the type checker rejects it too); every other field is state, `init=False`. `AbstractNode` checks both rules. | `core/node.py`, `system/graph.py`, `tests/test_sim.py::test_two_runs_of_one_graph_share_no_node_state` |
 | Strict typing, 0 errors and 0 warnings | Asked for; generated messages declare their field types. | `tests/test_types.py` |

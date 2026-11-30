@@ -1,12 +1,12 @@
 """Link model: one direction of a MAVLink link, between two computers (sim only).
 
 On the vehicle a link is UDP; in sim, this node stands in for it. A frame
-written to `tx` at t_ns arrives_ns on `rx` at t_ns + latency + jitter, unless it is
+written to `tx` at t_ns arrives on `rx` at t_ns + latency + jitter, unless it is
 lost. Latency, jitter and loss are physical properties of the link (config
 values), and the draws are seeded (fakes.noise), so a sim run is
 reproducible. Jitter can reorder frames, as UDP can.
 
-Triggers: each frame written (OnWrite tx), and WakeAt for the next delivery.
+Triggers: each frame written (OnWrite tx), and a wake-up at the next delivery (`wake_at_ns`).
 """
 
 from dataclasses import dataclass, field
@@ -14,8 +14,8 @@ from typing import Annotated, Final, final, override
 
 from larry.core.clock import ns_from_s
 from larry.messages import MavlinkFrame
-from larry.core.node import AbstractNode
-from larry.core.ports import StreamIn, StreamOut, WakeAt
+from larry.core.node import AbstractWakingNode
+from larry.core.ports import StreamIn, StreamOut
 from larry.core.registry import register
 from larry.core.triggers import Activation, OnWrite, Triggers
 
@@ -38,8 +38,6 @@ class Inputs:
 class Outputs:
     rx: Annotated[tuple[MavlinkFrame, ...], StreamOut(MavlinkFrame)] = ()
     """Frames that arrive now, in order of arrival."""
-    wake_ns: Annotated[int | None, WakeAt()] = None
-    """The next arrival. None: nothing in flight."""
 
 
 @final
@@ -68,10 +66,10 @@ class Params:
 @register("fake.link")
 @final
 @dataclass(slots=True)
-class Link(AbstractNode[Params, Inputs, Outputs]):
+class Link(AbstractWakingNode[Params, Inputs, Outputs]):
     """One direction of a link (sim only); see the module docstring.
 
-    Triggers: OnWrite tx (a frame to send), and WakeAt (the next arrival).
+    Triggers: OnWrite tx (a frame to send), and a wake-up at the next arrival.
     """
 
     name: str = "link"
@@ -102,4 +100,9 @@ class Link(AbstractNode[Params, Inputs, Outputs]):
         self.flying.sort(key=lambda f: (f.arrives_ns, f.n))
         arrived = tuple(f.frame for f in self.flying if f.arrives_ns <= act.t_ns)
         self.flying = [f for f in self.flying if f.arrives_ns > act.t_ns]
-        return Outputs(arrived, self.flying[0].arrives_ns if self.flying else None)
+        return Outputs(arrived)
+
+    @override
+    def wake_at_ns(self) -> int | None:
+        """The next arrival (all in flight are after the last step: `step` delivered the rest). None: nothing in flight."""
+        return self.flying[0].arrives_ns if self.flying else None

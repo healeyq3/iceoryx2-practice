@@ -133,6 +133,11 @@ def test_wake_at() -> None:
     assert [r.act.t_ns for r in steps] == [0, 10 * MS, 30 * MS, 60 * MS, 100 * MS]
 
 
+def test_a_wake_up_request_must_be_after_the_step() -> None:
+    with pytest.raises(ContractError, match="not after the step time"):
+        run(Graph({}, (instance(Waker, {}, base_ns=0),)), 100 * MS)  # asks for its own step time
+
+
 def test_a_zero_delay_loop_is_reported() -> None:
     services = {"ab": StreamService(Distance), "ba": StreamService(Distance)}
     g = Graph(services, (instance(Echo, {"inp": "ba", "out": "ab"}, name="a"), instance(Echo, {"inp": "ab", "out": "ba"}, name="b")))

@@ -45,7 +45,6 @@ from larry.core.ports import (
     StateOut,
     StreamIn,
     StreamOut,
-    wake_at_field,
 )
 from larry.runtime.remote import decode_activation, encode_activation
 from larry.core.triggers import Activation
@@ -119,15 +118,12 @@ def decode_inputs(instance: Instance, j: Mapping[str, Json]) -> object:
 
 
 def encode_outputs(instance: Instance, outputs: object) -> dict[str, Json]:
-    """A node's Outputs object -> {field: JSON}, including the WakeAt field (a plain int or None).
+    """A node's Outputs object -> {port: JSON}.
 
     The recorder calls it for each step; replay calls it on the replayed
     outputs and compares the two dicts.
     """
-    out = {port: encode_value(spec, getattr(outputs, port)) for port, spec in instance.outputs.items()}
-    if (wake := wake_at_field(instance.node_type.outputs)) is not None:
-        out[wake] = getattr(outputs, wake)
-    return out
+    return {port: encode_value(spec, getattr(outputs, port)) for port, spec in instance.outputs.items()}
 
 
 @final
@@ -158,6 +154,7 @@ class Recorder:
             "act": encode_activation(r.act),
             "inputs": encode_inputs(self._instance, r.inputs),
             "outputs": encode_outputs(self._instance, r.outputs),
+            "wake_at_ns": r.wake_at_ns,
         })  # fmt: skip
 
 
@@ -166,8 +163,8 @@ class Recording:
     """A recording file, read back: the header fields, then every step.
 
     Replay (larry.record.replay) reads one per `.rec` file. Each step is
-    (activation, inputs JSON, outputs JSON); the JSON is decoded only when
-    replay needs it, because decoding needs the node's port specs.
+    (activation, inputs JSON, outputs JSON, wake_at_ns); the JSON is decoded
+    only when replay needs it, because decoding needs the node's port specs.
     """
 
     __slots__ = ("node", "config", "config_hash", "schema_hashes", "steps")
@@ -179,7 +176,7 @@ class Recording:
             self.config: dict[str, Json] = head["config"]
             self.config_hash: str = head["config_hash"]
             self.schema_hashes: dict[str, str] = head["schema_hashes"]
-            self.steps: list[tuple[Activation, dict[str, Json], dict[str, Json]]] = []
+            self.steps: list[tuple[Activation, dict[str, Json], dict[str, Json], int | None]] = []
             for line in f:
                 d: dict[str, Json] = json.loads(line)
-                self.steps.append((decode_activation(d["act"]), d["inputs"], d["outputs"]))
+                self.steps.append((decode_activation(d["act"]), d["inputs"], d["outputs"], d["wake_at_ns"]))

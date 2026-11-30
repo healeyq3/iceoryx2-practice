@@ -342,7 +342,7 @@ class _Server[Q: Message, R: Message](AbstractServer[Q, R]):
 
 @final
 class _Client[Q: Message, R: Message](AbstractClient[Q, R]):
-    """An iceoryx2 client. It keeps a pending-response handle per request until the reply arrives_ns."""
+    """An iceoryx2 client. It keeps a pending-response handle per request until the reply arrives."""
 
     __slots__ = ("_client", "_req", "_rep", "_r", "_name", "_notify", "_pending")
 

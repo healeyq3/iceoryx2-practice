@@ -12,7 +12,7 @@ sim, UDP on the vehicle) is not this node's business.
 | OnWrite downlink            | LOCAL_POSITION_NED -> vehicle_state; LARRY_CU_STATUS -> cu_status; acks; heartbeats |
 | Deadline downlink           | no frame for `link_timeout_s`: cu_link not connected (about-larry.md §5) |
 | Every heartbeat_s           | HEARTBEAT (R-I-03)                                            |
-| WakeAt                      | the next retry of an unacknowledged command                   |
+| wake-up (`wake_at_ns`)      | the next retry of an unacknowledged command                   |
 """
 
 from dataclasses import dataclass, field
@@ -46,8 +46,8 @@ from larry.messages import (
     MavlinkFrame,
     VehicleState,
 )
-from larry.core.node import AbstractNode
-from larry.core.ports import Latest, StateIn, StateOut, StreamIn, StreamOut, WakeAt
+from larry.core.node import AbstractWakingNode
+from larry.core.ports import Latest, StateIn, StateOut, StreamIn, StreamOut
 from larry.core.registry import register
 from larry.core.triggers import Activation, Deadline, Every, OnWrite, Triggers
 
@@ -76,8 +76,6 @@ class Outputs:
     """Written only when (maneuver, done) changes."""
     cu_link: Annotated[LinkStatus | None, StateOut(LinkStatus)] = None
     """Written only when the link goes up or down."""
-    wake_ns: Annotated[int | None, WakeAt()] = None
-    """The next retry of an unacknowledged command. None: nothing pending."""
 
 
 @final
@@ -93,7 +91,7 @@ class Params:
 @register("bridge.control_unit")
 @final
 @dataclass(slots=True)
-class ControlUnitBridge(AbstractNode[Params, Inputs, Outputs]):
+class ControlUnitBridge(AbstractWakingNode[Params, Inputs, Outputs]):
     """The MU end of the control-unit link (R-F-02, R-F-03, R-F-04, R-I-01..03).
 
     The module docstring maps each trigger to what it does. One step: read the
@@ -170,7 +168,14 @@ class ControlUnitBridge(AbstractNode[Params, Inputs, Outputs]):
             vehicle_state=vehicle,
             cu_status=status if status is not None and key != self.status else None,
             cu_link=LinkStatus(Header(t_ns), connected) if connected is not None and connected != self.connected else None,
-            wake_ns=min((p.due_ns for p in self.outbox.pending), default=None),
         )
         self.status, self.connected = key, connected
         return out
+
+    @override
+    def wake_at_ns(self) -> int | None:
+        """The next retry of an unacknowledged command. None: nothing pending.
+
+        Every pending retry is after the last step: `Outbox.due` rescheduled the ones it sent.
+        """
+        return min((p.due_ns for p in self.outbox.pending), default=None)

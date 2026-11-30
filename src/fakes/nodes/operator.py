@@ -6,7 +6,7 @@
 logic is fakes.operator.step.
 
 Triggers: frames from the mission unit (OnWrite downlink), a heartbeat
-period, and WakeAt for the next script entry or retry.
+period, and a wake-up at the next script entry or retry (`wake_at_ns`).
 """
 
 from dataclasses import dataclass, field
@@ -14,9 +14,9 @@ from typing import Annotated, final, override
 
 from larry.core.clock import ns_from_s
 from larry.messages import MavlinkFrame
-from larry.core.node import AbstractNode
+from larry.core.node import AbstractWakingNode
 from larry.mavlink.codec import LINK_DEPTH
-from larry.core.ports import StreamIn, StreamOut, WakeAt
+from larry.core.ports import StreamIn, StreamOut
 from larry.core.registry import register
 from larry.core.triggers import Activation, Every, OnWrite, Triggers
 
@@ -35,8 +35,6 @@ class Inputs:
 class Outputs:
     uplink: Annotated[tuple[MavlinkFrame, ...], StreamOut(MavlinkFrame)] = ()
     """Frames to the mission unit: commands, retries, heartbeats."""
-    wake_ns: Annotated[int | None, WakeAt()] = None
-    """The next script entry or retry, whichever is first. None: neither."""
 
 
 @final
@@ -53,7 +51,7 @@ class Params:
 @register("fake.operator")
 @final
 @dataclass(slots=True)
-class FakeOperator(AbstractNode[Params, Inputs, Outputs]):
+class FakeOperator(AbstractWakingNode[Params, Inputs, Outputs]):
     """A scripted operator (computer 3, sim only); see the module docstring."""
 
     name: str = "operator"
@@ -66,6 +64,8 @@ class FakeOperator(AbstractNode[Params, Inputs, Outputs]):
     """t0; script times are relative to it."""
     next_order: int = field(default=0, init=False)
     """Index into the script of the next order to send."""
+    next_wake_ns: int | None = field(default=None, init=False)
+    """The next script entry or retry after the last step, whichever is first. None: neither."""
 
     def __check_init__(self) -> None:  # pyright: ignore[reportImplicitOverride]  # adds a check; the base's still runs (larry.core.abstract)
         _ = parse_script(self.params.script)  # a bad script fails at config load
@@ -86,6 +86,10 @@ class FakeOperator(AbstractNode[Params, Inputs, Outputs]):
         wakes_ns = [p.due_ns for p in self.link.outbox.pending if p.due_ns > t_ns]
         if self.next_order < len(script):
             wakes_ns.append(self.start_ns + ns_from_s(script[self.next_order][0]))
-        wake_ns = min(wakes_ns, default=None)
-        # WakeAt must lie in the future; a time at or before t_ns would be due again at once.
-        return Outputs(frames, wake_ns if wake_ns is not None and wake_ns > t_ns else None)
+        # Only times after t_ns: a time at or before it would be due again at once.
+        self.next_wake_ns = min((w for w in wakes_ns if w > t_ns), default=None)
+        return Outputs(frames)
+
+    @override
+    def wake_at_ns(self) -> int | None:
+        return self.next_wake_ns

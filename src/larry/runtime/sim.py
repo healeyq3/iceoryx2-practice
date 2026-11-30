@@ -2,7 +2,7 @@
 
 The conductor holds one Schedule (larry.core.triggers) per node and talks to one
 runner per node. It never sees data: runners report only which ports they wrote,
-which clients they answered, and their WakeAt request (larry.runtime.runner.Commit).
+which clients they answered, and their wake-up request (larry.runtime.runner.Commit).
 
 One instant t_ns:
 
@@ -157,7 +157,7 @@ class Conductor:
         self._on_wave = on_wave
 
     def next_ns(self) -> int | None:
-        """The earliest time any node is due (a timer, a deadline, a WakeAt); None if no node will ever step again."""
+        """The earliest time any node is due (a timer, a deadline, a wake-up); None if no node will ever step again."""
         return min((t_ns for s in self.schedules.values() if (t_ns := s.next_ns()) is not None), default=None)
 
     def run_until(self, t_end_ns: int) -> None:

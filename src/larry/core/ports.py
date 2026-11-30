@@ -22,8 +22,7 @@ yet seen by this node.
 | Request | server: RequestIn[Q, R] -> tuple[Incoming[Q], ...] | server: ReplyOut[R] -> tuple[Reply[R], ...] |
 |         | client: ReplyIn[R] -> tuple[Response[R], ...]  | client: RequestOut[Q] -> tuple[Outgoing[Q], ...] |
 
-And one output that is not a port: `WakeAt() -> int | None`, the node's
-request to be woken (larry.core.triggers).
+A node's request to be woken is not a port: see `AbstractWakingNode` (larry.core.node).
 
 Semantics every transport provides:
 - Stream: every message, in order. A reader gets the messages written since
@@ -257,28 +256,12 @@ class ReplyIn[R: Message]:
     type: type[R]
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class WakeAt:
-    """Marks the Outputs field that holds the node's wake-up request. Not a port.
-
-    Field type `int | None`. A time w asks for one step at w, with cause `Woke`
-    (larry.core.triggers). None asks for nothing. Each step replaces the previous
-    request, so None also cancels it. w must be after the step time (the runner checks this).
-    No data moves and no service is wired. The runner reads the field after
-    `step` and reports it in its `Commit`. The owner of time (the sim conductor
-    or the real-time loop) gives it to `Schedule.wake_at`.
-    It is declared here because it is an Outputs field, read off the Outputs
-    dataclass like the ports.
-    """
-
-
 # The spec unions: what `input_ports` and `output_ports` return.
 type InSpec = StreamIn[Any] | StateIn[Any] | EventIn[Any] | RequestIn[Any, Any] | ReplyIn[Any]
 type OutSpec = StreamOut[Any] | StateOut[Any] | EventOut[Any] | ReplyOut[Any] | RequestOut[Any, Any]
 
 _IN_SPECS = (StreamIn, StateIn, EventIn, RequestIn, ReplyIn)
-_OUT_SPECS = (StreamOut, StateOut, EventOut, ReplyOut, RequestOut, WakeAt)
+_OUT_SPECS = (StreamOut, StateOut, EventOut, ReplyOut, RequestOut)
 
 # The field type each spec requires (checked when a node class is defined).
 _SHAPE: dict[type, object] = {
@@ -292,31 +275,18 @@ _SHAPE: dict[type, object] = {
     ReplyOut: tuple,
     RequestOut: tuple,
     ReplyIn: tuple,
-    WakeAt: "optional",
 }
 
 
 # --- reading declarations off a dataclass --------------------------------------------
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class Declared:
-    """The ports of one Inputs or Outputs dataclass."""
-
-    ports: dict[str, InSpec | OutSpec]
-    """Field name (= port name) -> spec. WakeAt is not in it."""
-    wake_at: str | None
-    """The name of the WakeAt field, if any (outputs only)."""
-
-
-def _declared(cls: type[object], kinds: tuple[type[object], ...]) -> Declared:
-    """Read the port spec of every field of `cls`; raise TypeError on a malformed field."""
+def _declared(cls: type[object], kinds: tuple[type[object], ...]) -> dict[str, object]:
+    """Field name (= port name) -> the port spec of that field of `cls`; raise TypeError on a malformed field."""
     if not dataclasses.is_dataclass(cls):
         raise TypeError(f"{cls.__name__} must be a dataclass")
     hints = get_type_hints(cls, include_extras=True)
-    ports: dict[str, InSpec | OutSpec] = {}
-    wake_at: str | None = None
+    ports: dict[str, object] = {}
     for f in dataclasses.fields(cls):
         hint: object = hints[f.name]
         if get_origin(hint) is not Annotated:
@@ -325,15 +295,9 @@ def _declared(cls: type[object], kinds: tuple[type[object], ...]) -> Declared:
         specs: list[object] = [m for m in extras if isinstance(m, kinds)]
         if len(specs) != 1:
             raise TypeError(f"{cls.__name__}.{f.name}: needs exactly one port annotation of {[k.__name__ for k in kinds]}")
-        spec = specs[0]
-        _check_shape(f"{cls.__name__}.{f.name}", base, spec)
-        if isinstance(spec, WakeAt):
-            if wake_at is not None:
-                raise TypeError(f"{cls.__name__}: at most one WakeAt field")
-            wake_at = f.name
-        else:
-            ports[f.name] = spec  # pyright: ignore[reportArgumentType]  # filtered by `kinds` above
-    return Declared(ports, wake_at)
+        _check_shape(f"{cls.__name__}.{f.name}", base, specs[0])
+        ports[f.name] = specs[0]
+    return ports
 
 
 def _check_shape(where: str, base: object, spec: object) -> None:
@@ -354,17 +318,12 @@ def input_ports(cls: type[object]) -> dict[str, InSpec]:
     Called when a node class is defined (larry.core.node), by the graph
     (larry.system.graph) and by the runner. Raises TypeError if a field is malformed.
     """
-    return {name: spec for name, spec in _declared(cls, _IN_SPECS).ports.items() if isinstance(spec, _IN_SPECS)}
+    return {name: spec for name, spec in _declared(cls, _IN_SPECS).items() if isinstance(spec, _IN_SPECS)}
 
 
 def output_ports(cls: type[object]) -> dict[str, OutSpec]:
-    """Field name -> output spec, from a node's Outputs dataclass (WakeAt excluded).
+    """Field name -> output spec, from a node's Outputs dataclass.
 
     Raises TypeError if a field is malformed.
     """
-    return {name: spec for name, spec in _declared(cls, _OUT_SPECS).ports.items() if isinstance(spec, _OUT_SPECS[:-1])}
-
-
-def wake_at_field(cls: type[object]) -> str | None:
-    """The name of the Outputs field marked WakeAt(), if any."""
-    return _declared(cls, _OUT_SPECS).wake_at
+    return {name: spec for name, spec in _declared(cls, _OUT_SPECS).items() if isinstance(spec, _OUT_SPECS)}
